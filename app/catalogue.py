@@ -1,0 +1,98 @@
+"""Catalogue SQLite : mémorise chaque fichier, d'où il vient, où il est rangé,
+sa date, son lieu, ses visages et ses doublons."""
+import sqlite3
+import threading
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS medias (
+    id INTEGER PRIMARY KEY,
+    origine TEXT UNIQUE,          -- chemin d'origine (là où il a été trouvé)
+    source TEXT,                  -- nom de l'emplacement fouillé (ex. « Clé USB »)
+    chemin TEXT,                  -- chemin dans la photothèque (vide tant que pas rangé)
+    nom TEXT,
+    type TEXT,                    -- photo | video
+    taille INTEGER, mtime REAL,
+    largeur INTEGER, hauteur INTEGER, duree REAL,
+    date TEXT, date_src TEXT,     -- ISO « 2024-07-13T18:42:10 », d'où vient la date
+    lat REAL, lon REAL, lieu TEXT, ville TEXT, pays TEXT,
+    appareil TEXT,
+    sha1 TEXT, dhash TEXT,
+    statut TEXT DEFAULT 'nouveau',-- nouveau | garde | doublon
+    meilleur_id INTEGER,          -- pour un doublon : la version gardée
+    raison TEXT,                  -- identique | reduite
+    rafale INTEGER,               -- numéro de rafale (photos presque identiques)
+    miniature INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS i_sha1 ON medias(sha1);
+CREATE INDEX IF NOT EXISTS i_statut ON medias(statut);
+CREATE INDEX IF NOT EXISTS i_date ON medias(date);
+CREATE TABLE IF NOT EXISTS personnes (
+    id INTEGER PRIMARY KEY, nom TEXT, couverture INTEGER, centre BLOB, nb INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS visages (
+    id INTEGER PRIMARY KEY, media_id INTEGER, personne_id INTEGER,
+    x INTEGER, y INTEGER, w INTEGER, h INTEGER, score REAL, emb BLOB
+);
+CREATE INDEX IF NOT EXISTS i_vmedia ON visages(media_id);
+CREATE INDEX IF NOT EXISTS i_vpers ON visages(personne_id);
+"""
+
+
+class Catalogue:
+    def __init__(self, bibliotheque: Path):
+        self.bibliotheque = Path(bibliotheque)
+        self.dossier = self.bibliotheque / ".triphotos"
+        self.miniatures = self.dossier / "miniatures"
+        self.miniatures.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.dossier / "catalogue.db", check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    # -- accès simples -------------------------------------------------------
+    def q(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def un(self, sql, args=()):
+        r = self.q(sql, args)
+        return r[0] if r else None
+
+    def ex(self, sql, args=()):
+        with self.lock:
+            c = self.db.execute(sql, args)
+            self.db.commit()
+            return c.lastrowid
+
+    def exm(self, sql, lignes):
+        with self.lock:
+            self.db.executemany(sql, lignes)
+            self.db.commit()
+
+    def inserer_media(self, d: dict):
+        cles = list(d)
+        sql = (f"INSERT INTO medias ({','.join(cles)}) VALUES ({','.join('?' * len(cles))}) "
+               f"ON CONFLICT(origine) DO UPDATE SET {','.join(f'{k}=excluded.{k}' for k in cles if k != 'origine')}")
+        with self.lock:
+            self.db.execute(sql, [d[k] for k in cles])
+            mid = self.db.execute("SELECT id FROM medias WHERE origine=?", (d["origine"],)).fetchone()[0]
+            self.db.commit()
+            return mid
+
+    def maj(self, mid, **champs):
+        if champs:
+            self.ex(f"UPDATE medias SET {','.join(f'{k}=?' for k in champs)} WHERE id=?",
+                    [*champs.values(), mid])
+
+    def deja_vu(self, origine, taille, mtime):
+        r = self.un("SELECT id FROM medias WHERE origine=? AND taille=? AND abs(mtime-?)<2",
+                    (origine, taille, mtime))
+        return r is not None
+
+    def miniature(self, mid):
+        return self.miniatures / f"{mid}.jpg"
+
+    def visage_img(self, vid):
+        return self.miniatures / f"v{vid}.jpg"

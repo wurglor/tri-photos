@@ -1,0 +1,393 @@
+"""Petit serveur local (127.0.0.1) : l'interface HTML parle au moteur Python par /api/<fonction>."""
+import json
+import mimetypes
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .catalogue import Catalogue
+from .config import MOIS, UI_DIR, VERSION, ecrire_reglages, lire_reglages
+from .rassembler import Moteur, nettoyer
+
+JETON = secrets.token_urlsafe(16)
+
+
+def sans_accents(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s or "") if unicodedata.category(c) != "Mn").lower()
+
+
+def ouvrir_systeme(chemin, montrer=False):
+    chemin = str(chemin)
+    if sys.platform == "win32":
+        if montrer:
+            subprocess.Popen(["explorer", "/select,", chemin])
+        else:
+            os.startfile(chemin)  # noqa
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", chemin] if montrer else ["open", chemin])
+    else:
+        subprocess.Popen(["xdg-open", str(Path(chemin).parent) if montrer else chemin])
+
+
+class Api:
+    def __init__(self):
+        self.fenetre = None   # fenêtre pywebview (pour les boîtes de dialogue)
+        self.dernier_signe = time.time()
+        self.cat = None
+        self.moteur = None
+        b = lire_reglages().get("bibliotheque")
+        if b and Path(b).exists():
+            self._ouvrir(b)
+
+    def _ouvrir(self, chemin):
+        self.cat = Catalogue(Path(chemin))
+        self.moteur = Moteur(self.cat)
+
+    # ------------------------------------------------------------ général
+    def etat(self):
+        self.dernier_signe = time.time()
+        r = {"version": VERSION, "bibliotheque": str(self.cat.bibliotheque) if self.cat else None}
+        if self.moteur:
+            r["tache"] = dict(self.moteur.etat)
+            r["comptes"] = dict(self.moteur.comptes)
+        return r
+
+    def choisir_dossier(self):
+        if self.fenetre is not None:
+            import webview
+            r = self.fenetre.create_file_dialog(webview.FOLDER_DIALOG)
+            return {"chemin": r[0] if r else None}
+        return {"chemin": None, "manuel": True}
+
+    def definir_bibliotheque(self, chemin):
+        p = Path(chemin).expanduser()
+        p.mkdir(parents=True, exist_ok=True)
+        ecrire_reglages({"bibliotheque": str(p)})
+        self._ouvrir(p)
+        return self.etat()
+
+    def bibliotheque_proposee(self):
+        return {"chemin": str(Path.home() / "Pictures" / "Photothèque")}
+
+    def sources_suggerees(self):
+        h = Path.home()
+        s = []
+        for nom, sous, genre in [("Images", "Pictures", "dossier"), ("Téléchargements et WhatsApp", "Downloads", "dossier"),
+                                 ("Bureau", "Desktop", "dossier"), ("Documents", "Documents", "dossier"),
+                                 ("Vidéos", "Videos" if sys.platform == "win32" else "Movies", "dossier")]:
+            if (h / sous).exists():
+                s.append({"nom": nom, "chemin": str(h / sous), "genre": genre})
+        if sys.platform == "win32":
+            import string
+            for l in string.ascii_uppercase[3:]:
+                if os.path.exists(f"{l}:\\"):
+                    s.append({"nom": f"Disque {l}:", "chemin": f"{l}:\\", "genre": "disque"})
+        elif sys.platform == "darwin":
+            for v in Path("/Volumes").glob("*"):
+                if v.is_dir() and not v.is_symlink():
+                    s.append({"nom": v.name, "chemin": str(v), "genre": "disque"})
+        biblio = str(self.cat.bibliotheque) if self.cat else None
+        return [x for x in s if x["chemin"] != biblio]
+
+    def ajouter_source(self, chemin):
+        p = Path(chemin)
+        return {"nom": p.name or str(p), "chemin": str(p), "genre": "dossier"}
+
+    # ------------------------------------------------------------ tâches
+    def compter(self, sources):
+        return {"ok": self.moteur.lancer("compter", self.moteur.compter, sources)}
+
+    def analyser(self, sources, options):
+        ecrire_reglages({"sources": sources, "options": options})
+        return {"ok": self.moteur.lancer("analyser", self.moteur.analyser, sources, options)}
+
+    def ranger(self, options):
+        ecrire_reglages({"options": options})
+        return {"ok": self.moteur.lancer("ranger", self.moteur.ranger, options)}
+
+    def arreter(self):
+        self.moteur.arret.set()
+        return {"ok": True}
+
+    def reglages(self):
+        return lire_reglages()
+
+    # ------------------------------------------------------------ résumés
+    def resume(self):
+        c = self.cat
+        r = c.un("""SELECT COUNT(*) n, SUM(statut='doublon') d, SUM(statut!='doublon') u,
+                    SUM(CASE WHEN statut='doublon' THEN taille ELSE 0 END) octets,
+                    SUM(statut!='doublon' AND type='photo') photos, SUM(statut!='doublon' AND type='video') videos,
+                    SUM(statut='nouveau') a_ranger, SUM(statut='garde') ranges,
+                    MIN(CASE WHEN statut!='doublon' THEN substr(date,1,4) END) a1, MAX(CASE WHEN statut!='doublon' THEN substr(date,1,4) END) a2 FROM medias""")
+        r = {k: (v or 0) for k, v in r.items()}
+        r["personnes"] = c.un("SELECT COUNT(*) n FROM personnes WHERE nb>=2")["n"]
+        r["lieux"] = c.un("SELECT COUNT(DISTINCT lieu) n FROM medias WHERE lieu IS NOT NULL AND statut!='doublon'")["n"]
+        ex = c.un("""SELECT meilleur_id FROM medias WHERE statut='doublon' GROUP BY meilleur_id
+                     ORDER BY COUNT(*) DESC LIMIT 1""")
+        r["exemple"] = self._groupe(ex["meilleur_id"]) if ex else None
+        return r
+
+    def _carte(self, m):
+        return {"id": m["id"], "type": m["type"], "nom": m["nom"], "date": m["date"], "lieu": m["lieu"],
+                "duree": m["duree"], "mini": bool(m["miniature"]), "rafale": m.get("rafale")}
+
+    def _groupe(self, mid):
+        g = self.cat.un("SELECT * FROM medias WHERE id=?", (mid,))
+        if not g:
+            return None
+        dbl = self.cat.q("SELECT * FROM medias WHERE meilleur_id=? AND statut='doublon'", (mid,))
+        f = lambda m: {**self._carte(m), "source": m["source"], "origine": m["origine"],
+                       "taille": m["taille"], "largeur": m["largeur"], "hauteur": m["hauteur"], "raison": m["raison"]}
+        return {"garde": f(g), "doublons": [f(m) for m in dbl]}
+
+    # ------------------------------------------------------------ recherche
+    def photos(self, q="", personne=None, lieu=None, annee=None, mois=None, type=None, page=0, par_page=120):
+        c = self.cat
+        ou, args, puces = ["m.statut!='doublon'"], [], []
+        mots = []
+        if q:
+            pers = {sans_accents(p["nom"]): p for p in c.q("SELECT id, nom FROM personnes WHERE nom IS NOT NULL")}
+            villes = {sans_accents(v["ville"]): v["ville"] for v in c.q("SELECT DISTINCT ville FROM medias WHERE ville IS NOT NULL")}
+            pays = {sans_accents(v["pays"]): v["pays"] for v in c.q("SELECT DISTINCT pays FROM medias WHERE pays IS NOT NULL")}
+            mois_n = {sans_accents(m): i + 1 for i, m in enumerate(MOIS)}
+            vides = {"a", "à", "en", "de", "du", "des", "le", "la", "les", "et", "avec", "au", "aux", "dans", "chez", "pendant"}
+            jetons = q.replace(",", " ").split()
+            i = 0
+            while i < len(jetons):
+                t = sans_accents(jetons[i])
+                deux = sans_accents(" ".join(jetons[i:i + 2]))
+                if deux in pers or deux in villes or deux in pays:  # noms en deux mots
+                    t = deux
+                    i += 1
+                i += 1
+                if t in vides:
+                    continue
+                if t in pers and not personne:
+                    personne = pers[t]["id"]
+                elif t in villes and not lieu:
+                    lieu = villes[t]
+                elif t in pays and not lieu:
+                    lieu = pays[t]
+                elif t.isdigit() and len(t) == 4:
+                    annee = t
+                elif t in mois_n:
+                    mois = mois_n[t]
+                elif t.rstrip("s") in ("video", "film"):
+                    type = "video"
+                elif t.rstrip("s") == "photo":
+                    type = "photo"
+                else:
+                    mots.append(t)
+        if personne:
+            ou.append("m.id IN (SELECT media_id FROM visages WHERE personne_id=?)")
+            args.append(personne)
+            p = c.un("SELECT nom FROM personnes WHERE id=?", (personne,))
+            puces.append({"cle": "personne", "texte": f"Personne : {(p or {}).get('nom') or 'Inconnue'}"})
+        if lieu:
+            ou.append("(m.ville=? OR m.pays=? OR m.lieu=?)")
+            args += [lieu, lieu, lieu]
+            puces.append({"cle": "lieu", "texte": f"Lieu : {lieu}"})
+        if annee:
+            ou.append("substr(m.date,1,4)=?")
+            args.append(str(annee))
+            puces.append({"cle": "annee", "texte": f"Année : {annee}"})
+        if mois:
+            ou.append("substr(m.date,6,2)=?")
+            args.append(f"{int(mois):02d}")
+            puces.append({"cle": "mois", "texte": f"Mois : {MOIS[int(mois) - 1]}"})
+        if type:
+            ou.append("m.type=?")
+            args.append(type)
+            puces.append({"cle": "type", "texte": "Vidéos" if type == "video" else "Photos"})
+        for t in mots:
+            ou.append("(lower(m.nom) LIKE ? OR lower(m.lieu) LIKE ? OR lower(m.origine) LIKE ? OR lower(m.appareil) LIKE ?)")
+            args += [f"%{t}%"] * 4
+            puces.append({"cle": "mot", "texte": f"« {t} »"})
+        where = " AND ".join(ou)
+        total = c.un(f"SELECT COUNT(*) n FROM medias m WHERE {where}", args)["n"]
+        rows = c.q(f"SELECT * FROM medias m WHERE {where} ORDER BY m.date DESC LIMIT ? OFFSET ?",
+                   args + [par_page, page * par_page])
+        return {"total": total, "puces": puces, "items": [self._carte(m) for m in rows],
+                "filtres": {"personne": personne, "lieu": lieu, "annee": annee, "mois": mois, "type": type}}
+
+    def fiche(self, id):
+        c = self.cat
+        m = c.un("SELECT * FROM medias WHERE id=?", (id,))
+        if not m:
+            return None
+        pers = c.q("""SELECT p.id, p.nom, MIN(v.id) visage FROM visages v JOIN personnes p ON p.id=v.personne_id
+                      WHERE v.media_id=? GROUP BY p.id""", (id,))
+        dbl = c.q("SELECT source, origine, raison FROM medias WHERE meilleur_id=? AND statut='doublon'", (id,))
+        rel = None
+        if m["chemin"]:
+            try:
+                rel = str(Path(m["chemin"]).relative_to(c.bibliotheque).parent)
+            except ValueError:
+                rel = str(Path(m["chemin"]).parent)
+        return {**m, "personnes": pers, "copies": dbl, "range_dans": rel, "rangee": bool(m["chemin"])}
+
+    def ouvrir(self, id, montrer=True):
+        m = self.cat.un("SELECT chemin, origine FROM medias WHERE id=?", (id,))
+        p = m and (m["chemin"] or m["origine"])
+        if p and Path(p).exists():
+            ouvrir_systeme(p, montrer)
+            return {"ok": True}
+        return {"ok": False}
+
+    def ouvrir_bibliotheque(self):
+        ouvrir_systeme(self.cat.bibliotheque)
+        return {"ok": True}
+
+    def mois_liste(self):
+        return self.cat.q("""SELECT substr(date,1,7) mois, COUNT(*) n FROM medias WHERE statut!='doublon'
+                             GROUP BY 1 ORDER BY 1 DESC""")
+
+    # ------------------------------------------------------------ personnes
+    def personnes(self):
+        return self.cat.q("""SELECT p.id, p.nom, p.nb, p.couverture FROM personnes p WHERE p.nb >= 2
+                             ORDER BY (p.nom IS NULL OR p.nom=''), p.nb DESC""")
+
+    def nommer(self, id, nom):
+        c = self.cat
+        nom = (nom or "").strip()
+        autre = c.un("SELECT id FROM personnes WHERE lower(nom)=lower(?) AND id!=? AND nom!=''", (nom, id)) if nom else None
+        if autre:  # même nom -> on fusionne les deux personnes
+            c.ex("UPDATE visages SET personne_id=? WHERE personne_id=?", (autre["id"], id))
+            c.ex("DELETE FROM personnes WHERE id=?", (id,))
+            c.ex("""UPDATE personnes SET nb=(SELECT COUNT(DISTINCT media_id) FROM visages WHERE personne_id=?)
+                    WHERE id=?""", (autre["id"], autre["id"]))
+        else:
+            c.ex("UPDATE personnes SET nom=? WHERE id=?", (nom or None, id))
+        threading.Thread(target=self.moteur.albums_personnes, daemon=True).start()
+        return {"ok": True}
+
+    def pas_une_personne(self, id):
+        c = self.cat
+        c.ex("DELETE FROM visages WHERE personne_id=?", (id,))
+        c.ex("DELETE FROM personnes WHERE id=?", (id,))
+        return {"ok": True}
+
+    # ------------------------------------------------------------ lieux
+    def lieux(self):
+        return self.cat.q("""SELECT lieu, ville, pays, COUNT(*) n, AVG(lat) lat, AVG(lon) lon, MAX(id) id,
+                             MIN(substr(date,1,7)) debut, MAX(substr(date,1,7)) fin
+                             FROM medias WHERE lieu IS NOT NULL AND statut!='doublon'
+                             GROUP BY lieu ORDER BY n DESC""")
+
+    # ------------------------------------------------------------ doublons
+    def doublons(self, page=0):
+        c = self.cat
+        ids = c.q("""SELECT meilleur_id FROM medias WHERE statut='doublon' GROUP BY meilleur_id
+                     ORDER BY MAX(id) DESC LIMIT 40 OFFSET ?""", (page * 40,))
+        groupes = [g for g in (self._groupe(r["meilleur_id"]) for r in ids) if g]
+        rafales = []
+        for r in c.q("SELECT rafale FROM medias WHERE rafale IS NOT NULL AND statut!='doublon' GROUP BY rafale HAVING COUNT(*)>1 LIMIT 30"):
+            rafales.append([self._carte(m) for m in c.q("SELECT * FROM medias WHERE rafale=? AND statut!='doublon'", (r["rafale"],))])
+        tot = c.un("""SELECT COUNT(*) n, SUM(taille) o, SUM(chemin IS NOT NULL) mis_de_cote,
+                      SUM(CASE WHEN chemin IS NOT NULL THEN taille ELSE 0 END) o_cote FROM medias WHERE statut='doublon'""")
+        return {"groupes": groupes, "rafales": rafales, "total": tot["n"] or 0, "octets": tot["o"] or 0,
+                "mis_de_cote": tot["mis_de_cote"] or 0, "octets_cote": tot["o_cote"] or 0}
+
+    def garder_rafale(self, rafale, id):
+        c = self.cat
+        for m in c.q("SELECT * FROM medias WHERE rafale=? AND id!=? AND statut!='doublon'", (rafale, id)):
+            chemin = m["chemin"]
+            if chemin and Path(chemin).exists():
+                cible = c.bibliotheque / "Doublons" / Path(chemin).name
+                cible.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(chemin, cible)
+                chemin = str(cible)
+            c.maj(m["id"], statut="doublon", meilleur_id=id, raison="rafale", rafale=None, chemin=chemin)
+        c.maj(id, rafale=None)
+        return {"ok": True}
+
+    def vider_doublons(self):
+        """Supprime définitivement le dossier « Doublons » de la photothèque."""
+        c = self.cat
+        d = c.bibliotheque / "Doublons"
+        n = 0
+        for m in c.q("SELECT id, chemin FROM medias WHERE statut='doublon' AND chemin IS NOT NULL"):
+            p = Path(m["chemin"])
+            if d in p.parents and p.exists():
+                p.unlink()
+                n += 1
+            c.maj(m["id"], chemin=None)
+        return {"ok": True, "supprimes": n}
+
+
+# ---------------------------------------------------------------- HTTP
+def creer_serveur(api: Api):
+    class Gestion(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _jeton_ok(self, qs):
+            return qs.get("t", [None])[0] == JETON or self.headers.get("X-Jeton") == JETON
+
+        def _envoyer(self, code, corps, type_="application/json; charset=utf-8", cache=False):
+            self.send_response(code)
+            self.send_header("Content-Type", type_)
+            self.send_header("Content-Length", str(len(corps)))
+            self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+            self.end_headers()
+            self.wfile.write(corps)
+
+        def _fichier(self, p: Path, cache=False):
+            if not p.exists() or not p.is_file():
+                return self._envoyer(404, b"")
+            t = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+            if p.suffix in (".js", ".css", ".html"):
+                t += "; charset=utf-8"
+            self._envoyer(200, p.read_bytes(), t, cache)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            qs = parse_qs(u.query)
+            chemin = u.path
+            if chemin in ("/", "/index.html"):
+                html = (UI_DIR / "index.html").read_text(encoding="utf-8").replace("__JETON__", JETON)
+                return self._envoyer(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            if chemin.startswith("/ui/"):
+                p = (UI_DIR / chemin[4:]).resolve()
+                if UI_DIR.resolve() in p.parents:
+                    return self._fichier(p)
+                return self._envoyer(404, b"")
+            if not self._jeton_ok(qs) or not api.cat:
+                return self._envoyer(403, b"")
+            if chemin.startswith("/mini/"):
+                return self._fichier(api.cat.miniature(int(chemin[6:])), cache=True)
+            if chemin.startswith("/visage/"):
+                return self._fichier(api.cat.visage_img(int(chemin[8:])), cache=True)
+            self._envoyer(404, b"")
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            if not u.path.startswith("/api/") or self.headers.get("X-Jeton") != JETON:
+                return self._envoyer(403, b"")
+            nom = u.path[5:]
+            fn = getattr(api, nom, None)
+            if nom.startswith("_") or not callable(fn):
+                return self._envoyer(404, b"")
+            n = int(self.headers.get("Content-Length") or 0)
+            args = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            try:
+                if api.cat is None and nom not in ("etat", "choisir_dossier", "definir_bibliotheque", "bibliotheque_proposee"):
+                    raise RuntimeError("Choisissez d'abord le dossier de la photothèque.")
+                res = fn(**args)
+                corps = json.dumps({"ok": True, "r": res}, ensure_ascii=False, default=str)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                corps = json.dumps({"ok": False, "erreur": str(e)}, ensure_ascii=False)
+            self._envoyer(200, corps.encode("utf-8"))
+
+    return ThreadingHTTPServer(("127.0.0.1", 0), Gestion)

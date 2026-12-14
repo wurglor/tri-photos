@@ -29,9 +29,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -39,17 +39,25 @@ jobs:
         run: pip install -r requirements.txt pyinstaller
 
       - name: Écrire le numéro de version
-        run: echo "VERSION = \"1.${{ github.run_number }}\"" > _version.py
+        run: echo "VERSION = \"2.${{ github.run_number }}\"" > _version.py
+
+      - name: Télécharger les modèles de reconnaissance des visages
+        run: |
+          mkdir -p modeles
+          curl -sSfL -o modeles/yunet.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+          curl -sSfL -o modeles/sface.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
 
       - name: Vérifier le code
-        run: python -c "import tri_photos; print('Version', tri_photos.VERSION)"
+        run: python -c "import app.serveur, app.rassembler, app.visages; from app.config import VERSION; print('Version', VERSION)"
 
       - name: Fabriquer (Windows)
         if: runner.os == 'Windows'
         run: |
           pyinstaller --noconfirm --clean --windowed --onefile \
             --name "Tri Photos" --icon assets/icone.png \
-            --collect-all pillow_heif tri_photos.py
+            --add-data "app/ui:app/ui" --add-data "modeles:modeles" \
+            --collect-all pillow_heif --collect-all webview \
+            lancer.py
           mkdir sortie
           cp "dist/Tri Photos.exe" "sortie/Tri-Photos-Windows.exe"
 
@@ -59,11 +67,13 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --onedir \
             --name "Tri Photos" --icon assets/icone.png \
             --osx-bundle-identifier fr.triphotos.app \
-            --collect-all pillow_heif tri_photos.py
+            --add-data "app/ui:app/ui" --add-data "modeles:modeles" \
+            --collect-all pillow_heif --collect-all webview \
+            lancer.py
           mkdir sortie
           ditto -c -k --keepParent "dist/Tri Photos.app" "sortie/Tri-Photos-${{ matrix.nom }}.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.nom }}
           path: sortie/*
@@ -72,7 +82,7 @@ jobs:
     needs: fabriquer
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           path: sortie
           merge-multiple: true
@@ -80,8 +90,8 @@ jobs:
       - name: Publier la nouvelle version
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.${{ github.run_number }}
-          name: Tri Photos 1.${{ github.run_number }}
+          tag_name: v2.${{ github.run_number }}
+          name: Tri Photos 2.${{ github.run_number }}
           make_latest: true
           body: |
             **Téléchargement :**
