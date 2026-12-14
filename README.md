@@ -25,6 +25,16 @@ L'appli n'est pas signée (la signature Apple et Microsoft est payante), donc le
   Si le Mac refuse : *Réglages Système → Confidentialité et sécurité → Ouvrir quand même*.
   S'il dit que l'appli est « endommagée », tapez dans le Terminal : `xattr -cr "/Applications/Tri Photos.app"`
 
+### Mises à jour
+
+Plus besoin de retélécharger : quand une nouvelle version sort, un bouton bleu **« Nouvelle version »** apparaît en bas du menu. Un clic sur **Mettre à jour** : l'appli télécharge la nouvelle version, vérifie qu'elle est intacte, se remplace et se rouvre toute seule.
+Vous pouvez aussi cliquer sur **« Rechercher une mise à jour »** en bas du menu.
+
+**Rien n'est perdu** : la photothèque, les tris, les noms des personnes et les réglages sont rangés en dehors de l'appli ; seule l'appli est remplacée.
+
+- **Mac** : la mise à jour automatique marche quand l'appli est dans le dossier *Applications* (sinon un bouton ouvre la page de téléchargement).
+- Si quelque chose se passe mal pendant la mise à jour, l'ancienne version est remise en place.
+
 ## 🖼️ Ce que fait l'appli
 
 | Écran | À quoi il sert |
@@ -77,7 +87,7 @@ Dans ces exports, la date et le lieu de beaucoup de photos ne sont plus dans la 
 
 ### Vie privée
 
-Tout se fait **sur votre ordinateur** : reconnaissance des visages, et nom des lieux (une liste de 130 000 villes du monde est intégrée à l'appli, données [GeoNames](https://www.geonames.org) CC-BY 4.0). Seuls les fonds de la carte de l'écran Lieux viennent d'Internet (OpenStreetMap).
+Tout se fait **sur votre ordinateur** : reconnaissance des visages, et nom des lieux (une liste de 130 000 villes du monde est intégrée à l'appli, données [GeoNames](https://www.geonames.org) CC-BY 4.0). Seuls les fonds de la carte de l'écran Lieux viennent d'Internet (OpenStreetMap), et l'appli regarde sur GitHub s'il existe une nouvelle version (sans rien envoyer).
 
 ## 🛠️ Améliorer l'appli
 
@@ -97,6 +107,7 @@ Le code est rangé par rôle :
 | `app/lieux.py` | GPS → « Ville, Pays », sans Internet (`app/donnees/`, refaites avec `outils/preparer_villes.py`) |
 | `app/corbeille.py` | Corbeille : mettre de côté, récupérer, supprimer définitivement |
 | `app/catalogue.py` | La base de données (`.triphotos/catalogue.db` dans la photothèque) |
+| `app/maj.py` | Mises à jour automatiques (dernière version publiée dans *Releases*) |
 
 **Tester sur votre ordinateur** (avec Python 3.12) :
 ```

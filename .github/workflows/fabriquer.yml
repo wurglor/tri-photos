@@ -70,7 +70,7 @@ jobs:
           curl -sSfL -o modeles/sface.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
 
       - name: Vérifier le code
-        run: python -c "import app.serveur, app.rassembler, app.visages, app.exports; from app.config import VERSION; from app.lieux import Geocodeur; assert Geocodeur().lieu(48.85, 2.35)['ville'] == 'Paris'; print('Version', VERSION)"
+        run: python -c "import app.serveur, app.rassembler, app.visages, app.exports, app.maj; from app.config import VERSION; from app.lieux import Geocodeur; assert Geocodeur().lieu(48.85, 2.35)['ville'] == 'Paris'; print('Version', VERSION)"
 
       - name: Fabriquer (Windows)
         if: runner.os == 'Windows'

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .catalogue import Catalogue
 from .config import MOIS, UI_DIR, VERSION, ecrire_reglages, lire_reglages
+from .maj import MiseAJour
 from . import corbeille
 from .rassembler import Moteur
 
@@ -51,7 +52,15 @@ class Api:
         self.dernier_signe = time.time()
         self.cat = None
         self.moteur = None
-        b = lire_reglages().get("bibliotheque")
+        self.maj = MiseAJour()
+        self._quitter = lambda: os._exit(0)  # remplacé par lancer.py (ferme la fenêtre proprement)
+        r = lire_reglages()
+        # l'appli vient-elle d'être mise à jour ? (affiché une fois à l'écran)
+        avant = r.get("version_vue")
+        self.vient_de_maj = avant if avant and avant != VERSION and VERSION != "dev" else None
+        if avant != VERSION:
+            ecrire_reglages({"version_vue": VERSION})
+        b = r.get("bibliotheque")
         if b and Path(b).exists():
             self._ouvrir(b)
 
@@ -66,7 +75,37 @@ class Api:
         if self.moteur:
             r["tache"] = dict(self.moteur.etat)
             r["comptes"] = dict(self.moteur.comptes)
+        r["maj"] = {k: self.maj.etat[k] for k in ("disponible", "nouvelle", "en_cours")}
+        r["vient_de_maj"] = self.vient_de_maj
         return r
+
+    # ------------------------------------------------------------ mises à jour
+    def maj_etat(self):
+        return dict(self.maj.etat)
+
+    def maj_verifier(self):
+        if self.maj.etat["en_cours"]:
+            return dict(self.maj.etat)
+        return dict(self.maj.verifier())
+
+    def maj_installer(self):
+        if self.moteur and self.moteur.etat.get("en_cours"):
+            raise RuntimeError("Attendez la fin de l'analyse ou du rangement (ou arrêtez-le) avant de mettre à jour.")
+        if not self.maj.installer(self._quitter):
+            raise RuntimeError(self.maj.etat.get("raison") or "Mise à jour impossible pour l'instant.")
+        return {"ok": True}
+
+    def maj_vu(self):
+        self.vient_de_maj = None
+        return {"ok": True}
+
+    def maj_page(self):
+        """Ouvre la page de téléchargement dans le navigateur (quand la mise à jour automatique est impossible)."""
+        import webbrowser
+        url = self.maj.etat.get("page") or ""
+        if url.startswith("https://github.com/wurglor/tri-photos/"):
+            webbrowser.open(url)
+        return {"ok": True}
 
     def choisir_dossier(self):
         if self.fenetre is not None:
@@ -611,7 +650,8 @@ def creer_serveur(api: Api):
             n = int(self.headers.get("Content-Length") or 0)
             args = json.loads(self.rfile.read(n) or b"{}") if n else {}
             try:
-                if api.cat is None and nom not in ("etat", "choisir_dossier", "definir_bibliotheque", "bibliotheque_proposee"):
+                if api.cat is None and nom not in ("etat", "choisir_dossier", "definir_bibliotheque", "bibliotheque_proposee") \
+                        and not nom.startswith("maj_"):
                     raise RuntimeError("Choisissez d'abord le dossier de la photothèque.")
                 res = fn(**args)
                 corps = json.dumps({"ok": True, "r": res}, ensure_ascii=False, default=str)

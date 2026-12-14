@@ -49,6 +49,7 @@ const ICONES = {
   gauche: "M15 6l-6 6 6 6",
   droite: "M9 6l6 6-6 6",
   info: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 8v5M12 16h.01",
+  maj: "M12 3v12M7 10l5 5 5-5M5 21h14",
 };
 const icone = (n, coul = "currentColor", t = 18) =>
   `<svg width="${t}" height="${t}" viewBox="0 0 24 24" fill="none" stroke="${coul}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONES[n]}"/></svg>`;
@@ -138,10 +139,86 @@ async function rafraichirEtat() {
     $("#nb-trier").textContent = S.resume.a_trier ? nb(S.resume.a_trier) : "";
     $("#nb-corbeille").textContent = S.resume.corbeille ? nb(S.resume.corbeille) : "";
     $("#nb-nettoyer").textContent = S.resume.nettoyer ? nb(S.resume.nettoyer) : "";
-    $("#pied").innerHTML = `Photothèque :<br>${e(S.etat.bibliotheque)}<br><button class="lien" id="ouvrir-biblio">Ouvrir le dossier</button><br>Version ${e(S.etat.version)}`;
+    $("#pied").innerHTML = `Photothèque :<br>${e(S.etat.bibliotheque)}<br><button class="lien" id="ouvrir-biblio">Ouvrir le dossier</button><br>Version ${e(S.etat.version)}<br><button class="lien" id="chercher-maj">Rechercher une mise à jour</button>`;
     $("#ouvrir-biblio").onclick = () => api("ouvrir_bibliotheque");
+    $("#chercher-maj").onclick = () => ouvrirMaj(true);
   }
+  majCarte();
   return S.etat;
+}
+
+// ------------------------------------------------------------------ mises à jour de l'appli
+// La photothèque, le catalogue (tris, noms des personnes) et les réglages sont en dehors de l'appli :
+// seule l'appli est remplacée, rien n'est perdu.
+function majCarte() {
+  const m = S.etat?.maj || {};
+  const c = $("#maj-carte");
+  if (!c) return;
+  if (!m.disponible) { c.innerHTML = ""; return; }
+  c.innerHTML = `<button class="carte-maj" id="carte-maj">${icone("maj", "#fff", 16)}<span><b>Nouvelle version ${e(m.nouvelle)}</b><small>${m.en_cours ? "Mise à jour en cours…" : "Mettre à jour"}</small></span></button>`;
+  $("#carte-maj").onclick = () => ouvrirMaj();
+}
+async function ouvrirMaj(chercher = false) {
+  $("#voile-maj")?.remove();
+  const v = document.createElement("div");
+  v.className = "voile"; v.id = "voile-maj";
+  v.innerHTML = `<div class="boite" role="dialog" aria-labelledby="m-titre"><h2 id="m-titre">Recherche d'une mise à jour…</h2><div class="progres indef"><div></div></div></div>`;
+  document.body.appendChild(v);
+  let m = chercher ? await api("maj_verifier").catch(() => null) : await api("maj_etat").catch(() => null);
+  if (!m) return v.remove();
+  S.etat.maj = { disponible: m.disponible, nouvelle: m.nouvelle, en_cours: m.en_cours };
+  majCarte();
+  const boite = v.firstElementChild;
+  const fermer = () => { clearInterval(S.suiviMaj); v.remove(); };
+  const rassurer = `<div class="info-bleue">${icone("info", "#1D4ED8", 18)}<span>Vos photos, votre photothèque, vos tris et les noms des personnes sont conservés : seule l'appli est remplacée.</span></div>`;
+  if (!m.disponible) {
+    const dev = m.version === "dev";
+    boite.innerHTML = `<h2 id="m-titre">${m.echec && !dev ? "Vérification impossible" : "Tri Photos est à jour"}</h2>
+      <p class="muted" style="margin:0;line-height:1.5">${m.echec ? e(m.echec) : `Vous avez la dernière version (${e(m.version)}).`}</p>
+      <div style="display:flex;justify-content:flex-end"><button class="btn principal" id="m-ok">OK</button></div>`;
+    $("#m-ok").onclick = fermer;
+    return;
+  }
+  const notes = m.nouveautes ? `<div class="maj-notes">${e(m.nouveautes)}</div>` : "";
+  const dessiner = () => {
+    if (m.en_cours || m.redemarrage) {
+      const pct = m.total ? Math.min(100, 100 * m.fait / m.total) : 0;
+      const txt = m.redemarrage ? "Redémarrage… L'appli va se rouvrir toute seule dans quelques secondes."
+        : m.phase === "Installation" ? "Installation de la nouvelle version…"
+        : `Téléchargement… ${go(m.fait)} sur ${go(m.total)}`;
+      boite.innerHTML = `<h2 id="m-titre">Mise à jour vers la version ${e(m.nouvelle)}</h2>
+        <div class="progres${m.phase === "Téléchargement" ? "" : " indef"}"><div style="width:${m.phase === "Téléchargement" ? pct : 30}%"></div></div>
+        <div class="message">${e(txt)}</div>${rassurer}`;
+      return;
+    }
+    const auto = m.automatique;
+    boite.innerHTML = `<h2 id="m-titre">Nouvelle version : Tri Photos ${e(m.nouvelle)}</h2>
+      <p class="muted" style="margin:0">Vous avez la version ${e(m.version)}.</p>${notes}${rassurer}
+      ${m.erreur ? `<div class="maj-erreur">La mise à jour n'a pas abouti : ${e(m.erreur)}<br>Rien n'a changé, vous pouvez réessayer.</div>` : ""}
+      ${!auto && m.raison ? `<p class="muted" style="margin:0;line-height:1.5">${e(m.raison)}</p>` : ""}
+      <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
+        <button class="btn" id="m-plus-tard">Plus tard</button>
+        ${auto ? `${m.erreur ? `<button class="btn" id="m-page">Télécharger à la main</button>` : ""}<button class="btn principal" id="m-go">${m.erreur ? "Réessayer" : "Mettre à jour"} (${go(m.taille)})</button>`
+               : `<button class="btn principal" id="m-page">Télécharger la nouvelle version</button>`}
+      </div>`;
+    $("#m-plus-tard").onclick = fermer;
+    $("#m-page") && ($("#m-page").onclick = () => api("maj_page"));
+    $("#m-go") && ($("#m-go").onclick = async () => {
+      $("#m-go").disabled = true;
+      try { await api("maj_installer"); } catch { $("#m-go").disabled = false; return; }
+      m = await api("maj_etat"); dessiner(); suivreMaj();
+    });
+  };
+  const suivreMaj = () => {
+    clearInterval(S.suiviMaj);
+    S.suiviMaj = setInterval(async () => {
+      try { m = await api("maj_etat"); } catch { return; }  // l'appli se ferme : plus de réponse
+      dessiner();
+      if (!m.en_cours && !m.redemarrage) clearInterval(S.suiviMaj);
+    }, 500);
+  };
+  dessiner();
+  if (m.en_cours) suivreMaj();
 }
 
 // suivi des tâches longues (analyse, rangement) avec la fenêtre de progression
@@ -775,5 +852,13 @@ async function vue_corbeille() {
   await rafraichirEtat();
   await route();
   if (S.etat.tache?.en_cours) { afficherProgres(S.etat.tache); suivre(); }
-  setInterval(() => api("etat").catch(() => {}), 20000); // signe de vie
+  if (S.etat.vient_de_maj) {
+    toast(`Tri Photos a été mis à jour (${S.etat.vient_de_maj} → ${S.etat.version}). Tout est là, rien n'a été perdu.`);
+    api("maj_vu").catch(() => {});
+  }
+  const signe = async () => { // signe de vie (et nouvelle version disponible ?)
+    try { const et = await api("etat"); S.etat.maj = et.maj; majCarte(); } catch {}
+  };
+  setTimeout(signe, 6000);
+  setInterval(signe, 20000);
 })();
