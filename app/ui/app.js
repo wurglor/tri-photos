@@ -55,7 +55,7 @@ const ICONES = {
   passer: "M5 6l6 6-6 6M13 6l6 6-6 6",
 };
 const icone = (n, coul = "currentColor", t = 18) =>
-  `<svg width="${t}" height="${t}" viewBox="0 0 24 24" fill="none" stroke="${coul}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONES[n]}"/></svg>`;
+  `<svg width="${t}" height="${t}" viewBox="0 0 24 24" fill="none" style="stroke:${coul}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONES[n]}"/></svg>`;
 
 function vignette(m, extra = "", { coche = false, taille = false } = {}) {
   const style = m.mini ? `style="background-image:url('${mini(m.id)}')"` : "";
@@ -117,7 +117,7 @@ function majSelection(conteneur = vue) {
     barre = document.createElement("div");
     barre.id = "barre-selection"; barre.className = "barre-selection";
     barre.innerHTML = `<b id="sel-n"></b><button class="lien" id="sel-aucun">Tout désélectionner</button><span style="flex:1"></span>
-      <button class="btn" id="sel-garder" title="Ces fichiers ne seront plus proposés dans « Trier » ni « Nettoyer »">${icone("ok", "#15803D", 16)} Garder</button>
+      <button class="btn" id="sel-garder" title="Ces fichiers ne seront plus proposés dans « Trier » ni « Nettoyer »">${icone("ok", "var(--vert-texte)", 16)} Garder</button>
       <button class="btn rouge" id="sel-corbeille">${icone("corbeille", "#fff", 16)} Mettre à la corbeille</button>`;
     document.body.appendChild(barre);
     $("#sel-aucun").onclick = () => { SEL.ids.clear(); majSelection(); };
@@ -182,7 +182,7 @@ async function ouvrirMaj(chercher = false) {
   majCarte();
   const boite = v.firstElementChild;
   const fermer = () => { clearInterval(S.suiviMaj); v.remove(); };
-  const rassurer = `<div class="info-bleue">${icone("info", "#1D4ED8", 18)}<span>Vos photos, votre photothèque, vos tris et les noms des personnes sont conservés : seule l'appli est remplacée.</span></div>`;
+  const rassurer = `<div class="info-bleue">${icone("info", "var(--info-texte)", 18)}<span>Vos photos, votre photothèque, vos tris et les noms des personnes sont conservés : seule l'appli est remplacée.</span></div>`;
   if (!m.disponible) {
     const dev = m.version === "dev";
     boite.innerHTML = `<h2 id="m-titre">${m.echec && !dev ? "Vérification impossible" : "Tri Photos est à jour"}</h2>
@@ -291,7 +291,7 @@ function afficherBilan(b) {
   v.className = "voile"; v.id = "voile-bilan";
   v.innerHTML = `<div class="boite large" role="dialog" aria-labelledby="b-titre">
     <h2 id="b-titre" style="font-size:20px">${nb(b.ranges)} fichier${b.ranges > 1 ? "s" : ""} rangé${b.ranges > 1 ? "s" : ""}, ${nb(b.echecs.length)} n'${b.echecs.length > 1 ? "ont" : "a"} pas pu l'être</h2>
-    <div class="info-bleue">${icone("info", "#1D4ED8", 18)}Rien n'est perdu : ces fichiers sont restés à leur place d'origine. Vérifiez le disque ou la clé USB, puis relancez « Rassembler ».</div>
+    <div class="info-bleue">${icone("info", "var(--info-texte)", 18)}Rien n'est perdu : ces fichiers sont restés à leur place d'origine. Vérifiez le disque ou la clé USB, puis relancez « Rassembler ».</div>
     <div class="liste-echecs">${b.echecs.slice(0, 300).map((x) => `<div><b>${e(x.nom)}</b><span class="muted">${e(x.raison)}</span><small class="muted">${e(x.origine)}</small></div>`).join("")}</div>
     <div style="display:flex;justify-content:flex-end"><button class="btn principal" id="b-ok">J'ai compris</button></div></div>`;
   document.body.appendChild(v);
@@ -366,7 +366,7 @@ async function vue_rassembler() {
       <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px"><h2>Où chercher</h2><span id="etat-analyse" style="font-size:12px;color:var(--vert);font-weight:600">${analyse ? "Analyse terminée" : ""}</span></div>
       <div id="sources">${S.sources.map((s, i) => `
         <label class="source"><input type="checkbox" data-src="${i}" ${s.coche ? "checked" : ""}>
-          <span class="pastille" style="background:${s.genre === "disque" ? "#FEF3C7" : "#DBEAFE"}">${icone(s.genre === "disque" ? "disque" : "dossier", s.genre === "disque" ? "#B45309" : "#1D4ED8")}</span>
+          <span class="pastille" style="background:${s.genre === "disque" ? "var(--c-ambre-fond)" : "var(--c-bleu-fond)"}">${icone(s.genre === "disque" ? "disque" : "dossier", s.genre === "disque" ? "var(--c-ambre)" : "var(--c-bleu)")}</span>
           <span class="txt"><b>${e(s.nom)}</b><small>${e(s.chemin)}</small></span>
           <span class="compte" id="compte-${i}">…</span>
           ${s.perso ? `<button class="retirer" data-retirer="${i}" aria-label="Retirer">×</button>` : ""}
@@ -468,7 +468,7 @@ async function vue_rechercher() {
   const p = params();
   const filtres = { personne: p.personne ? +p.personne : null, lieu: p.lieu || null, annee: p.annee || null, mois: null, type: null };
   vue.innerHTML = `
-    <label class="barre"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+    <label class="barre"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="stroke:var(--accent)" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
       <input id="q" placeholder="Ex. : Léa à Marseille en 2024, vidéos de juillet…" aria-label="Rechercher" value="${e(p.q || "")}"><span class="muted" id="total"></span></label>
     <div class="puces" id="puces"></div>
     <div class="recherche"><section class="resultats"><div class="grille-photos" id="res"></div><div style="text-align:center;margin-top:12px"><button class="btn" id="plus" hidden>Voir plus</button></div></section>
@@ -515,11 +515,11 @@ async function ficheDans(el, id) {
   el.innerHTML = `
     <div class="apercu" style="background-image:url('${m.miniature ? mini(m.id) : ""}')"></div>
     <div style="font-size:15px;font-weight:600;overflow-wrap:anywhere">${e(m.nom)} <span class="muted" style="font-weight:400;font-size:13px">· ${go(m.taille)}${m.largeur ? " · " + m.largeur + "×" + m.hauteur : ""}${m.type === "video" && m.duree ? " · " + duree(m.duree) : ""}</span></div>
-    ${fait("quand", "#15803D", "#DCFCE7", "Quand", e(dateLongue(m.date)) + (ORIGINE_DATE[m.date_src] ? ` <span class="muted">(${ORIGINE_DATE[m.date_src]})</span>` : ""))}
-    ${fait("ou", "#B45309", "#FEF3C7", "Où", m.lieu ? e(m.lieu) : m.lat != null ? `${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}` : `<span class="muted">Pas de position GPS</span>`)}
-    ${fait("qui", "#1D4ED8", "#DBEAFE", "Qui", qui)}
-    ${fait("dossier", "#374151", "#F3F4F6", "Rangée dans", m.rangee ? "Photothèque › " + e((m.range_dans || "").split(/[\\/]/).join(" › ")) : `<span class="muted">Pas encore rangée (cliquez sur « Rassembler »)</span>`)}
-    ${fait("copie", "#B91C1C", "#FEE2E2", "Venait de", venait)}
+    ${fait("quand", "var(--c-vert)", "var(--c-vert-fond)", "Quand", e(dateLongue(m.date)) + (ORIGINE_DATE[m.date_src] ? ` <span class="muted">(${ORIGINE_DATE[m.date_src]})</span>` : ""))}
+    ${fait("ou", "var(--c-ambre)", "var(--c-ambre-fond)", "Où", m.lieu ? e(m.lieu) : m.lat != null ? `${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}` : `<span class="muted">Pas de position GPS</span>`)}
+    ${fait("qui", "var(--c-bleu)", "var(--c-bleu-fond)", "Qui", qui)}
+    ${fait("dossier", "var(--c-gris)", "var(--c-gris-fond)", "Rangée dans", m.rangee ? "Photothèque › " + e((m.range_dans || "").split(/[\\/]/).join(" › ")) : `<span class="muted">Pas encore rangée (cliquez sur « Rassembler »)</span>`)}
+    ${fait("copie", "var(--c-rouge)", "var(--c-rouge-fond)", "Venait de", venait)}
     ${m.compagnons.map((c) => c.raison === "live"
       ? `<div class="compagnon"><span class="badge">LIVE</span><span style="flex:1">Live Photo : la petite vidéo prise avec la photo</span><button class="btn petit" data-live="${c.id}">${icone("play", "currentColor", 12)} Lire</button></div>`
       : `<div class="compagnon"><span class="badge">RAW</span><span style="flex:1;overflow-wrap:anywhere">Fichier RAW : ${e(c.nom)} · ${go(c.taille)}<br><small class="muted">Rangé à côté de la photo, il la suit partout (corbeille comprise).</small></span></div>`).join("")}
@@ -646,12 +646,12 @@ function confirmerDefinitif({ titre, texte, secondes = 10 }) {
     v.className = "voile"; v.id = "voile-confirmer";
     const C = 2 * Math.PI * 15;
     v.innerHTML = `<div class="boite confirmer" role="alertdialog" aria-labelledby="c-titre">
-      <div class="danger-icone"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg></div>
+      <div class="danger-icone"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" style="stroke:var(--rouge-vif)" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg></div>
       <h2 id="c-titre">${e(titre)}</h2>
       <p class="c-texte">${texte}</p>
       <p class="muted" style="margin:0;font-size:13px">Prenez quelques secondes pour y réfléchir : le bouton s'active à la fin du compte à rebours.</p>
       <div class="c-boutons"><button class="btn principal" id="c-non">Annuler</button>
-        <button class="btn-definitif" id="c-oui" disabled><svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true" id="c-anneau"><circle cx="18" cy="18" r="15" fill="none" stroke="#FECACA" stroke-width="4"/><circle id="c-arc" cx="18" cy="18" r="15" fill="none" stroke="#DC2626" stroke-width="4" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${C} ${C}"/><text id="c-n" x="18" y="23" text-anchor="middle" font-size="14" font-weight="700" fill="#B91C1C">${secondes}</text></svg>Supprimer définitivement</button></div></div>`;
+        <button class="btn-definitif" id="c-oui" disabled><svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true" id="c-anneau"><circle cx="18" cy="18" r="15" fill="none" style="stroke:var(--rouge-bord)" stroke-width="4"/><circle id="c-arc" cx="18" cy="18" r="15" fill="none" style="stroke:var(--rouge-vif)" stroke-width="4" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${C} ${C}"/><text id="c-n" x="18" y="23" text-anchor="middle" font-size="14" font-weight="700" style="fill:var(--rouge)">${secondes}</text></svg>Supprimer définitivement</button></div></div>`;
     document.body.appendChild(v);
     $("#c-non").focus();
     let n = secondes;
@@ -700,10 +700,10 @@ async function vue_trier() {
   <section class="tri-scene" id="t-vis" aria-label="Photo à trier"></section>
   <div class="tri-infos" id="t-infos"></div>
   <section class="tri-actions" aria-label="Décision">
-    ${bouton("t-sup", "sup", icone("croix", "#DC2626", 30), "Supprimer", "←")}
-    ${bouton("t-ann", "petit", icone("annuler", "#6B7280", 20), "Annuler", "")}
-    ${bouton("t-pas", "petit", icone("passer", "#6B7280", 20), "Passer", "↓")}
-    ${bouton("t-gar", "gar", icone("ok", "#16A34A", 30), "Garder", "→")}
+    ${bouton("t-sup", "sup", icone("croix", "var(--c-rouge)", 30), "Supprimer", "←")}
+    ${bouton("t-ann", "petit", icone("annuler", "var(--texte-3)", 20), "Annuler", "")}
+    ${bouton("t-pas", "petit", icone("passer", "var(--texte-3)", 20), "Passer", "↓")}
+    ${bouton("t-gar", "gar", icone("ok", "var(--vert-vif)", 30), "Garder", "→")}
   </section>`;
   $("#t-filtre").value = TR.filtre;
   $("#t-filtre").onchange = async () => { TR.filtre = $("#t-filtre").value; TR.histo = []; TR.passes.clear(); await chargerTri(); afficherTri(); };
@@ -725,7 +725,7 @@ function afficherTri() {
   $("#t-sup").disabled = $("#t-gar").disabled = !m;
   $("#t-pas").disabled = !m || reste < 2;  // rien à passer s'il ne reste qu'une photo
   if (!m) {
-    vis.innerHTML = `<div class="tri-fini">${icone("ok", "#16A34A", 44)}<b>Tout est trié !</b><span class="muted">Il ne reste rien à trier${TR.filtre ? " dans cette sélection" : ""}.</span>
+    vis.innerHTML = `<div class="tri-fini">${icone("ok", "var(--vert-vif)", 44)}<b>Tout est trié !</b><span class="muted">Il ne reste rien à trier${TR.filtre ? " dans cette sélection" : ""}.</span>
       <a href="#corbeille" class="btn">Voir la corbeille</a></div>`;
     $("#t-infos").innerHTML = "";
     return;
@@ -848,7 +848,7 @@ async function vue_corbeille() {
   const quoi = [c.photos ? `${nb(c.photos)} photo${c.photos > 1 ? "s" : ""}` : "", c.videos ? `${nb(c.videos)} vidéo${c.videos > 1 ? "s" : ""}` : ""].filter(Boolean).join(" et ");
   vue.innerHTML = `<header class="entete"><div><h1>Corbeille</h1><p>${c.items.length ? `${quoi} · ${go(c.octets)}` : "La corbeille est vide."}</p></div>
     ${c.items.length ? `<div style="display:flex;gap:10px"><button class="btn" id="tout-recup">Tout récupérer</button><button class="btn rouge" id="vider-corb">Vider la corbeille</button></div>` : ""}</header>
-    <div class="info-bleue">${icone("info", "#1D4ED8", 18)}Les photos restent ici tant que vous ne videz pas la corbeille. Vous pouvez les récupérer à tout moment.</div>
+    <div class="info-bleue">${icone("info", "var(--info-texte)", 18)}Les photos restent ici tant que vous ne videz pas la corbeille. Vous pouvez les récupérer à tout moment.</div>
     ${c.items.length ? `<section class="grille-corbeille">${c.items.map((m) => `
       <div class="carte-corb" data-id="${m.id}">
         ${vignette(m)}

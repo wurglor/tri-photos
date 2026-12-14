@@ -10,6 +10,22 @@ from app import maj
 from app.serveur import JETON, Api, creer_serveur
 
 
+def theme_sombre():
+    """Vrai si l'ordinateur est en mode sombre (pour que la fenêtre ne s'ouvre pas en blanc)."""
+    try:
+        if sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+        if sys.platform == "darwin":
+            import subprocess
+            r = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True, timeout=3)
+            return r.stdout.strip().lower() == "dark"
+    except Exception:
+        pass
+    return False
+
+
 def main():
     maj.nettoyer_ancienne()  # efface l'ancienne version laissée par la dernière mise à jour
     api = Api()
@@ -21,7 +37,9 @@ def main():
     if "--navigateur" not in sys.argv:
         try:
             import webview
-            api.fenetre = webview.create_window("Tri Photos", url, width=1280, height=840, min_size=(1000, 680))
+            fond = "#0F141B" if theme_sombre() else "#F6F7F9"  # mêmes couleurs que --fond dans style.css
+            api.fenetre = webview.create_window("Tri Photos", url, width=1280, height=840, min_size=(1000, 680),
+                                                background_color=fond)
 
             def quitter():  # après une mise à jour : on ferme la fenêtre, la nouvelle version s'ouvre
                 try:

@@ -2,7 +2,7 @@
 
 Rassemble **toutes** vos photos et vidéos éparpillées (ordinateur, disques externes, clés USB, WhatsApp, exports Google Photos / Facebook / Instagram / iCloud) dans **une seule photothèque**, triée **par date, par lieu et par personne**, **sans aucun doublon**, puis vous permet de **retrouver** n'importe quelle photo en tapant par exemple « Léa à Marseille en 2024 ».
 
-Fonctionne sur **Windows** et **Mac**.
+Fonctionne sur **Windows** et **Mac**, en clair ou en sombre selon le thème de l'ordinateur.
 
 ## 📥 Télécharger l'appli
 
