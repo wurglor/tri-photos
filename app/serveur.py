@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unicodedata
+from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -19,6 +20,12 @@ from . import corbeille
 from .rassembler import Moteur
 
 JETON = secrets.token_urlsafe(16)
+SEUIL_FLOU = 15     # netteté sous laquelle une photo est vraiment floue (réglé prudemment)
+SEUIL_SOMBRE = 20   # luminosité moyenne (0-255) sous laquelle une photo est quasi noire
+A_NETTOYER = (f"(type='photo' AND (nettete < {SEUIL_FLOU} OR luminosite < {SEUIL_SOMBRE})) OR categorie='capture' "
+              f"OR (type='video' AND duree < 2)")
+# les Live Photos et RAW d'une photo à la corbeille suivent leur photo : on ne les montre pas à part
+CORBEILLE_VISIBLE = "statut='corbeille' AND IFNULL(corbeille_statut,'') != 'compagnon'"
 
 
 def sans_accents(s):
@@ -132,7 +139,9 @@ class Api:
         r = {k: (v or 0) for k, v in r.items()}
         r["personnes"] = c.un("SELECT COUNT(*) n FROM personnes WHERE nb>=2")["n"]
         r["a_trier"] = c.un("SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde') AND verifie IS NULL")["n"]
-        r["corbeille"] = c.un("SELECT COUNT(*) n FROM medias WHERE statut='corbeille'")["n"]
+        r["corbeille"] = c.un(f"SELECT COUNT(*) n FROM medias WHERE {CORBEILLE_VISIBLE}")["n"]
+        r["nettoyer"] = c.un(f"""SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde') AND verifie IS NULL
+                                 AND ({A_NETTOYER})""")["n"]
         r["lieux"] = c.un("SELECT COUNT(DISTINCT lieu) n FROM medias WHERE lieu IS NOT NULL AND statut IN ('nouveau','garde')")["n"]
         ex = c.un("""SELECT meilleur_id FROM medias WHERE statut='doublon' GROUP BY meilleur_id
                      ORDER BY COUNT(*) DESC LIMIT 1""")
@@ -141,7 +150,21 @@ class Api:
 
     def _carte(self, m):
         return {"id": m["id"], "type": m["type"], "nom": m["nom"], "date": m["date"], "lieu": m["lieu"],
-                "duree": m["duree"], "mini": bool(m["miniature"]), "rafale": m.get("rafale")}
+                "duree": m["duree"], "mini": bool(m["miniature"]), "rafale": m.get("rafale"),
+                "taille": m.get("taille"), "nettete": m.get("nettete"), "categorie": m.get("categorie")}
+
+    def _cartes(self, rows):
+        """Cartes + leurs compagnons (« live » : Live Photo, « raw » : fichier RAW) en une seule requête."""
+        cartes = [self._carte(m) for m in rows]
+        if cartes:
+            ids = [c["id"] for c in cartes]
+            comp = defaultdict(list)
+            for r in self.cat.q(f"""SELECT compagnon_de, raison FROM medias WHERE statut='compagnon'
+                                    AND compagnon_de IN ({','.join('?' * len(ids))})""", ids):
+                comp[r["compagnon_de"]].append(r["raison"])
+            for c in cartes:
+                c["compagnons"] = comp.get(c["id"], [])
+        return cartes
 
     def _groupe(self, mid):
         g = self.cat.un("SELECT * FROM medias WHERE id=?", (mid,))
@@ -219,7 +242,7 @@ class Api:
         total = c.un(f"SELECT COUNT(*) n FROM medias m WHERE {where}", args)["n"]
         rows = c.q(f"SELECT * FROM medias m WHERE {where} ORDER BY m.date DESC LIMIT ? OFFSET ?",
                    args + [par_page, page * par_page])
-        return {"total": total, "puces": puces, "items": [self._carte(m) for m in rows],
+        return {"total": total, "puces": puces, "items": self._cartes(rows),
                 "filtres": {"personne": personne, "lieu": lieu, "annee": annee, "mois": mois, "type": type}}
 
     def fiche(self, id):
@@ -236,7 +259,9 @@ class Api:
                 rel = str(Path(m["chemin"]).relative_to(c.bibliotheque).parent)
             except ValueError:
                 rel = str(Path(m["chemin"]).parent)
-        return {**m, "personnes": pers, "copies": dbl, "range_dans": rel, "rangee": bool(m["chemin"])}
+        comp = c.q("SELECT id, nom, type, raison, taille FROM medias WHERE compagnon_de=? AND statut='compagnon'", (id,))
+        return {**m, "personnes": pers, "copies": dbl, "range_dans": rel, "rangee": bool(m["chemin"]),
+                "compagnons": comp}
 
     def ouvrir(self, id, montrer=True):
         m = self.cat.un("SELECT chemin, origine FROM medias WHERE id=?", (id,))
@@ -294,7 +319,11 @@ class Api:
         groupes = [g for g in (self._groupe(r["meilleur_id"]) for r in ids) if g]
         rafales = []
         for r in c.q("SELECT rafale FROM medias WHERE rafale IS NOT NULL AND statut IN ('nouveau','garde') GROUP BY rafale HAVING COUNT(*)>1 LIMIT 30"):
-            rafales.append([self._carte(m) for m in c.q("SELECT * FROM medias WHERE rafale=? AND statut IN ('nouveau','garde')", (r["rafale"],))])
+            g = [self._carte(m) for m in c.q("SELECT * FROM medias WHERE rafale=? AND statut IN ('nouveau','garde') ORDER BY date", (r["rafale"],))]
+            nette = max(g, key=lambda m: m["nettete"] or 0)
+            for m in g:
+                m["plus_nette"] = m is nette and bool(m["nettete"])
+            rafales.append(g)
         tot = c.un("""SELECT COUNT(*) n, SUM(taille) o, SUM(chemin IS NOT NULL) mis_de_cote,
                       SUM(CASE WHEN chemin IS NOT NULL THEN taille ELSE 0 END) o_cote FROM medias WHERE statut='doublon'""")
         return {"groupes": groupes, "rafales": rafales, "total": tot["n"] or 0, "octets": tot["o"] or 0,
@@ -312,6 +341,16 @@ class Api:
             c.maj(m["id"], statut="doublon", meilleur_id=id, raison="rafale", rafale=None, chemin=chemin)
         c.maj(id, rafale=None)
         return {"ok": True}
+
+    def garder_plus_nettes(self):
+        """Pour chaque rafale : garde la photo la plus nette, les autres vont avec les doublons."""
+        c = self.cat
+        n = 0
+        for r in c.q("SELECT rafale FROM medias WHERE rafale IS NOT NULL AND statut IN ('nouveau','garde') GROUP BY rafale HAVING COUNT(*)>1"):
+            g = c.q("SELECT id, nettete FROM medias WHERE rafale=? AND statut IN ('nouveau','garde')", (r["rafale"],))
+            self.garder_rafale(r["rafale"], max(g, key=lambda m: m["nettete"] or 0)["id"])
+            n += 1
+        return {"ok": True, "rafales": n}
 
     def vider_doublons(self):
         """Supprime définitivement le dossier « Doublons » de la photothèque."""
@@ -372,17 +411,57 @@ class Api:
         self.cat.maj(id, verifie=None)
         return {"ok": True}
 
+    # ------------------------------------------------------------ nettoyage
+    def a_nettoyer(self, cle=None, limite=200):
+        """Les fichiers qu'on a sûrement envie de supprimer, par catégorie (déjà « gardés » à la main : exclus)."""
+        sections = [
+            ("floues", "Photos floues", "Ratées, bougées ou mises au point à côté.",
+             f"type='photo' AND nettete < {SEUIL_FLOU} AND IFNULL(luminosite, 99) >= {SEUIL_SOMBRE}", "nettete"),
+            ("sombres", "Photos trop sombres", "Prises dans la poche ou objectif caché.",
+             f"type='photo' AND luminosite < {SEUIL_SOMBRE}", "luminosite"),
+            ("captures", "Captures d'écran", "Souvent utiles un jour, puis oubliées.", "categorie='capture'", "date DESC"),
+            ("whatsapp", "Reçues par WhatsApp", "Mèmes, stickers, images transférées… à vérifier.",
+             "categorie='whatsapp'", "date DESC"),
+            ("courtes", "Vidéos de moins de 2 secondes", "Souvent déclenchées par erreur.",
+             "type='video' AND duree IS NOT NULL AND duree < 2", "duree"),
+            ("lourds", "Les plus gros fichiers", "Ce qui prend le plus de place : de quoi libérer de l'espace vite.",
+             "taille > 0", "taille DESC"),
+        ]
+        res = []
+        for k, titre, texte, cond, ordre in sections:
+            if cle and k != cle:
+                continue
+            base = f"statut IN ('nouveau','garde') AND verifie IS NULL AND {cond}"
+            t = self.cat.un(f"SELECT COUNT(*) n, SUM(taille) o FROM medias WHERE {base}")
+            lim = 60 if k == "lourds" else limite
+            rows = self.cat.q(f"SELECT * FROM medias WHERE {base} ORDER BY {ordre} LIMIT ?", (lim,))
+            n = min(t["n"] or 0, lim) if k == "lourds" else (t["n"] or 0)
+            res.append({"cle": k, "titre": titre, "texte": texte, "n": n,
+                        "octets": sum(m["taille"] or 0 for m in rows) if k == "lourds" else (t["o"] or 0),
+                        "items": self._cartes(rows)})
+        return res
+
+    def corbeille_plusieurs(self, ids):
+        n = sum(bool(corbeille.mettre_a_la_corbeille(self.cat, i)) for i in ids)
+        self._apres_changement()
+        return {"ok": True, "n": n}
+
+    def garder_plusieurs(self, ids):
+        self.cat.exm("UPDATE medias SET verifie=1 WHERE id=?", [(i,) for i in ids])
+        return {"ok": True, "n": len(ids)}
+
     # ------------------------------------------------------------ corbeille
     def corbeille(self):
-        rows = self.cat.q("SELECT * FROM medias WHERE statut='corbeille' ORDER BY corbeille_date DESC")
-        return {"items": [{**self._carte(m), "taille": m["taille"], "depuis": m["corbeille_date"],
-                           "venait": m["corbeille_de"]} for m in rows],
-                "octets": sum(m["taille"] or 0 for m in rows),
+        rows = self.cat.q(f"SELECT * FROM medias WHERE {CORBEILLE_VISIBLE} ORDER BY corbeille_date DESC")
+        octets = self.cat.un("SELECT SUM(taille) o FROM medias WHERE statut='corbeille'")["o"] or 0
+        return {"items": [{**c, "depuis": m["corbeille_date"], "venait": m["corbeille_de"]}
+                          for c, m in zip(self._cartes(rows), rows)],
+                "octets": octets,
                 "photos": sum(m["type"] == "photo" for m in rows), "videos": sum(m["type"] == "video" for m in rows)}
 
     def recuperer(self, ids=None):
         if ids is None:
-            ids = [m["id"] for m in self.cat.q("SELECT id FROM medias WHERE statut='corbeille'")]
+            ids = [m["id"] for m in self.cat.q(f"SELECT id FROM medias WHERE {CORBEILLE_VISIBLE}")]
         n = sum(corbeille.recuperer(self.cat, i) for i in ids)
         self._apres_changement()
         return {"ok": True, "n": n}

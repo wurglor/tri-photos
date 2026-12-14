@@ -28,10 +28,13 @@ def _retirer_des_albums(cat, fichier: Path):
             pass
 
 
-def mettre_a_la_corbeille(cat, mid):
+def mettre_a_la_corbeille(cat, mid, _compagnon=False):
     m = cat.un("SELECT * FROM medias WHERE id=?", (mid,))
-    if not m or m["statut"] not in ("nouveau", "garde"):
+    if not m or m["statut"] not in (("compagnon",) if _compagnon else ("nouveau", "garde")):
         return False
+    if not _compagnon:  # sa Live Photo et son RAW partent avec elle
+        for c in cat.q("SELECT id FROM medias WHERE compagnon_de=? AND statut='compagnon'", (mid,)):
+            mettre_a_la_corbeille(cat, c["id"], _compagnon=True)
     src = Path(m["chemin"] or m["origine"])
     if src.exists():
         _retirer_des_albums(cat, src)
@@ -49,6 +52,8 @@ def recuperer(cat, mid):
     m = cat.un("SELECT * FROM medias WHERE id=? AND statut='corbeille'", (mid,))
     if not m:
         return False
+    for c in cat.q("SELECT id FROM medias WHERE compagnon_de=? AND statut='corbeille'", (mid,)):
+        recuperer(cat, c["id"])
     avant = Path(m["corbeille_de"])
     dans_corbeille = Path(m["chemin"]) if m["chemin"] else None
     retour = None
@@ -58,8 +63,8 @@ def recuperer(cat, mid):
         shutil.move(str(dans_corbeille), str(retour))
     statut = m["corbeille_statut"] or "garde"
     # le fichier revenait-il de la photothèque (chemin) ou de son emplacement d'origine ?
-    etait_range = statut == "garde"
-    cat.maj(mid, statut=statut, verifie=1, corbeille_de=None, corbeille_statut=None, corbeille_date=None,
+    etait_range = statut == "garde" or (statut == "compagnon" and cat.bibliotheque in avant.parents)
+    cat.maj(mid, statut=statut, verifie=None if statut == "compagnon" else 1, corbeille_de=None, corbeille_statut=None, corbeille_date=None,
             chemin=str(retour) if (retour and etait_range) else None,
             **({"origine": str(retour)} if retour and not etait_range else {}))
     return True
@@ -70,6 +75,8 @@ def supprimer_definitivement(cat, mid):
     if not m:
         return 0
     taille = 0
+    for c in cat.q("SELECT id FROM medias WHERE compagnon_de=? AND statut='corbeille' AND id!=?", (mid, mid)):
+        taille += supprimer_definitivement(cat, c["id"])
     p = Path(m["chemin"]) if m["chemin"] else None
     if p and p.exists() and (cat.bibliotheque / "Corbeille") in p.parents:
         taille = p.stat().st_size

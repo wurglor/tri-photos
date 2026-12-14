@@ -1,6 +1,7 @@
 """Le moteur : fouiller les emplacements, analyser, repérer les doublons,
 puis ranger tout dans la photothèque."""
 import csv
+import hashlib
 import io
 import os
 import shutil
@@ -15,12 +16,15 @@ from pathlib import Path
 from PIL import Image
 
 from . import analyse
-from .config import DOSSIERS_IGNORES, MOIS
+from .config import DOSSIERS_IGNORES, MOIS, RAW_EXT
+from .exports import Exports
 from .lieux import Geocodeur
 
 SEUIL_REDUITE = 4    # distance dhash max pour « même photo, autre taille »
 SEUIL_RAFALE = 12    # distance dhash max pour « photos presque identiques »
+SEUIL_VIDEO_MOY, SEUIL_VIDEO_MAX = 6, 10  # vidéos : distance moyenne / maximale des 3 images
 TAILLE_MIN_PHOTO = 320  # en dessous : icônes, stickers… ignorés
+MARGE_DISQUE = 500 * 1024 * 1024  # toujours laisser au moins 500 Mo libres
 NB_TRAVAILLEURS = max(2, min(8, os.cpu_count() or 4))  # fichiers analysés en même temps
 
 
@@ -35,8 +39,9 @@ def distance(a, b):
     return bin(int(a, 16) ^ int(b, 16)).count("1")
 
 
-def lister(racine: Path, exclure: Path, stop):
-    """Parcourt un emplacement et renvoie les photos/vidéos trouvées."""
+def lister(racine: Path, exclure: Path, stop, jsons=None):
+    """Parcourt un emplacement et renvoie les photos/vidéos trouvées
+    (et range les fichiers .json dans la liste « jsons » si elle est donnée : exports Google / Facebook)."""
     racine = Path(racine)
     for dossier, sous, fichiers in os.walk(racine, onerror=lambda e: None):
         if stop():
@@ -64,12 +69,17 @@ def lister(racine: Path, exclure: Path, stop):
             p = d / f
             if analyse.type_de(p):
                 yield p
+            elif jsons is not None and f.lower().endswith(".json"):
+                jsons.append(p)
+
+
+QUALITE_DATE = {"exif": 3, "video": 3, "export": 2, "nom": 1}  # date sûre > date du nom > date du fichier
 
 
 def meilleur(groupe):
     """La meilleure version : plus de pixels, puis date et GPS présents, puis fichier le plus lourd."""
     return max(groupe, key=lambda m: ((m["largeur"] or 0) * (m["hauteur"] or 0),
-                                      m["date_src"] == "exif" or m["date_src"] == "video",
+                                      QUALITE_DATE.get(m["date_src"], 0),
                                       m["lat"] is not None, m["taille"] or 0, -(m["id"])))
 
 
@@ -134,18 +144,28 @@ class Moteur:
         noms = {s["chemin"]: s.get("nom") or s["chemin"] for s in sources}
 
         self.phase("Recherche des photos et vidéos")
-        trouves = []
+        trouves, jsons = [], []
         for s in noms:
-            for p in lister(Path(s), cat.bibliotheque, stop):
+            for p in lister(Path(s), cat.bibliotheque, stop, jsons):
                 trouves.append((p, noms[s]))
                 if len(trouves) % 100 == 0:
                     self.etat["message"] = f"{len(trouves)} fichiers trouvés"
         if stop():
             return
 
+        # exports Google Photos / Facebook / Instagram : dates et lieux rangés dans des .json
+        exports = Exports()
+        if jsons:
+            self.phase("Lecture des exports Google Photos / Facebook", len(jsons))
+            for j in jsons:
+                if stop():
+                    return
+                self.etat["fait"] += 1
+                exports.ajouter(j)
+
         self.phase("Lecture des dates, lieux et visages", len(trouves))
         avec_visages = options.get("visages", True)
-        a_faire = []
+        a_faire = []  # (fichier à lire, origine dans le catalogue, source)
         connus = cat.connus()
         for p, source in trouves:
             try:
@@ -153,18 +173,25 @@ class Moteur:
             except OSError:
                 continue
             c = connus.get(str(p))
-            if c and c[0] == st.st_size and abs(c[1] - st.st_mtime) < 2:
+            if c and c[0] == st.st_size and abs(c[1] - st.st_mtime) < 2 and c[2] >= analyse.ANALYSE_V:
                 self.etat["fait"] += 1  # déjà analysé lors d'un passage précédent
                 continue
-            a_faire.append((p, source))
+            a_faire.append((p, str(p), source))
+        # fichiers déjà déplacés dans la photothèque par une ancienne version : on relit la copie rangée
+        for m in cat.q("""SELECT origine, chemin, source FROM medias WHERE chemin IS NOT NULL
+                          AND IFNULL(analyse_v,0) < ? AND statut IN ('nouveau','garde','compagnon')""", (analyse.ANALYSE_V,)):
+            if m["origine"] not in connus or not Path(m["origine"]).exists():
+                if Path(m["chemin"]).exists():
+                    a_faire.append((Path(m["chemin"]), m["origine"], m["source"]))
+        self.etat["total"] = self.etat["fait"] + len(a_faire)
         if avec_visages and a_faire:
             self.visages()  # télécharge les modèles une seule fois, avant le travail en parallèle
 
         # plusieurs fichiers analysés en même temps (un par cœur du processeur)
         local = threading.local()
 
-        def travail(p):
-            info, img = analyse.analyser(p)
+        def travail(p, origine):
+            info, img = analyse.analyser(p, exports.trouver(Path(origine)))
             if info["type"] == "photo" and img is not None and max(img.size) < TAILLE_MIN_PHOTO \
                     and max(info.get("largeur") or 0, info.get("hauteur") or 0) < TAILLE_MIN_PHOTO:
                 return None  # icône, sticker, image de site web…
@@ -198,12 +225,12 @@ class Moteur:
                     x = next(suite, None)
                     if x is None:
                         break
-                    en_vol[pool.submit(travail, x[0])] = x
+                    en_vol[pool.submit(travail, x[0], x[1])] = x
                 if not en_vol:
                     break
                 finis, _ = wait(en_vol, return_when=FIRST_COMPLETED)
                 for f in finis:
-                    p, source = en_vol.pop(f)
+                    p, origine, source = en_vol.pop(f)
                     self.etat["fait"] += 1
                     self.etat["message"] = p.name
                     try:
@@ -213,7 +240,9 @@ class Moteur:
                     if r is None:
                         continue
                     info, mini, visages = r
-                    info.update(origine=str(p), source=source, statut="nouveau", chemin=None, meilleur_id=None, raison=None)
+                    info.update(origine=origine, source=source, statut="nouveau", chemin=None, meilleur_id=None, raison=None)
+                    if info.get("lat") is not None:
+                        info.update(self.geo.lieu(info["lat"], info["lon"]) or {})
                     cat.enregistrer_analyse(info, mini, visages)
                 if time.time() - dernier_valide > 2:
                     cat.valider()
@@ -226,17 +255,16 @@ class Moteur:
         if stop():
             return
 
-        # lieux des fichiers gardés
-        a_localiser = cat.q("SELECT id, lat, lon FROM medias WHERE statut IN ('nouveau','garde') AND lat IS NOT NULL AND lieu IS NULL")
-        self.phase("Recherche des lieux (Internet)", len(a_localiser))
+        # lieux des fichiers analysés par une ancienne version (instantané : liste des villes intégrée)
+        a_localiser = cat.q("SELECT id, lat, lon FROM medias WHERE lat IS NOT NULL AND lieu IS NULL AND statut NOT IN ('supprime')")
+        self.phase("Recherche des lieux", len(a_localiser))
+        lignes = []
         for m in a_localiser:
-            if stop():
-                return
             self.etat["fait"] += 1
             r = self.geo.lieu(m["lat"], m["lon"])
             if r:
-                cat.maj(m["id"], lieu=r["lieu"], ville=r["ville"], pays=r["pays"])
-                self.etat["message"] = r["lieu"] or ""
+                lignes.append((r["lieu"], r["ville"], r["pays"], m["id"]))
+        cat.exm("UPDATE medias SET lieu=?, ville=?, pays=? WHERE id=?", lignes)
         self.geo.sauver()
 
         if avec_visages:
@@ -288,7 +316,31 @@ class Moteur:
         for g in par_sha.values():
             marquer(g, "identique")
 
-        photos = [m for m in tous if m["type"] == "photo" and m["dhash"] and m["id"] not in doublon_de]
+        # compagnons : la petite vidéo d'une Live Photo, ou le RAW pris en même temps qu'un JPEG.
+        # Ils suivent leur photo (rangés à côté, corbeille ensemble) et n'apparaissent pas à part.
+        compagnons = {}
+        par_nom = defaultdict(list)
+        for m in tous:
+            if m["id"] not in doublon_de:
+                o = Path(m["origine"])
+                par_nom[(str(o.parent).lower(), o.stem.lower())].append(m)
+        for g in par_nom.values():
+            if len(g) < 2:
+                continue
+            principales = [m for m in g if m["type"] == "photo" and Path(m["origine"]).suffix.lower() not in RAW_EXT]
+            if not principales:
+                continue
+            ref = meilleur(principales)
+            for m in g:
+                if m in principales or not _meme_moment(m, ref):
+                    continue
+                if m["type"] == "video" and (m["duree"] or 99) <= 6:
+                    compagnons[m["id"]] = (ref["id"], "live")
+                elif m["type"] == "photo":
+                    compagnons[m["id"]] = (ref["id"], "raw")
+
+        photos = [m for m in tous if m["type"] == "photo" and m["dhash"] and m["id"] not in doublon_de
+                  and m["id"] not in compagnons]
         if options.get("reduites", True):
             # principe des tiroirs : deux empreintes à ≤ 4 bits ont au moins un des 5 morceaux identique
             seaux = defaultdict(list)
@@ -318,6 +370,29 @@ class Moteur:
             for g in groupes.values():
                 marquer(g, "reduite")
 
+        # vidéos recompressées (WhatsApp, réduites…) : même durée, mêmes images à 20, 50 et 80 %
+        if options.get("reduites", True):
+            videos = sorted((m for m in tous if m["type"] == "video" and m["vhash"] and m["duree"]
+                             and m["id"] not in doublon_de and m["id"] not in compagnons), key=lambda m: m["duree"])
+            union = {m["id"]: m["id"] for m in videos}
+
+            def racine_v(i):
+                while union[i] != i:
+                    union[i] = union[union[i]]
+                    i = union[i]
+                return i
+            for i, a in enumerate(videos):
+                for b in videos[i + 1:]:
+                    if b["duree"] - a["duree"] > max(1.0, 0.02 * a["duree"]):
+                        break
+                    if _meme_cadrage(a, b) and _meme_video(a["vhash"], b["vhash"]):
+                        union[racine_v(a["id"])] = racine_v(b["id"])
+            groupes = defaultdict(list)
+            for m in videos:
+                groupes[racine_v(m["id"])].append(m)
+            for g in groupes.values():
+                marquer(g, "reduite")
+
         # rafales : photos prises à moins de 3 s d'écart et presque identiques
         cat.ex("UPDATE medias SET rafale=NULL")
         if options.get("rafales", False):
@@ -340,11 +415,14 @@ class Moteur:
         for m in tous:
             if m["id"] in doublon_de:
                 ref, raison = doublon_de[m["id"]]
-                lignes.append(("doublon", ref, raison, m["id"]))
-            elif m["statut"] != "garde" or m["meilleur_id"]:
-                lignes.append(("garde" if m["chemin"] else "nouveau", None, None, m["id"]))
-        cat.exm("UPDATE medias SET statut=?, meilleur_id=?, raison=? WHERE id=?", lignes)
-        cat.ex("DELETE FROM visages WHERE media_id IN (SELECT id FROM medias WHERE statut='doublon')")
+                lignes.append(("doublon", ref, raison, None, m["id"]))
+            elif m["id"] in compagnons:
+                ref, genre = compagnons[m["id"]]
+                lignes.append(("compagnon", None, genre, ref, m["id"]))
+            elif m["statut"] != "garde" or m["meilleur_id"] or m["compagnon_de"]:
+                lignes.append(("garde" if m["chemin"] else "nouveau", None, None, None, m["id"]))
+        cat.exm("UPDATE medias SET statut=?, meilleur_id=?, raison=?, compagnon_de=? WHERE id=?", lignes)
+        cat.ex("DELETE FROM visages WHERE media_id IN (SELECT id FROM medias WHERE statut IN ('doublon','compagnon'))")
 
     # -- 3. ranger dans la photothèque -------------------------------------------
     def dossier_cible(self, m):
@@ -358,39 +436,74 @@ class Moteur:
         cat = self.cat
         deplacer = not options.get("copier", True)
         a_ranger = cat.q("SELECT * FROM medias WHERE statut='nouveau' ORDER BY date")
+        compagnons = cat.q("SELECT * FROM medias WHERE statut='compagnon' AND chemin IS NULL")
+        dbl = cat.q("SELECT * FROM medias WHERE statut='doublon' AND chemin IS NULL") if deplacer else []
+        bilan = {"ranges": 0, "verifies": 0, "echecs": []}
+        self.etat["bilan"] = bilan
+
+        # 1) assez de place ? (un déplacement sur le même disque ne prend pas de place)
+        bib = cat.bibliotheque
+        bib.mkdir(parents=True, exist_ok=True)
+        besoin = sum(m["taille"] or 0 for m in a_ranger + compagnons + dbl
+                     if not (deplacer and _meme_disque(Path(m["origine"]), bib)))
+        libre = shutil.disk_usage(bib).free
+        if besoin + MARGE_DISQUE > libre:
+            raise RuntimeError(
+                f"Pas assez de place sur le disque de la photothèque : il faut {_go(besoin)} (plus 500 Mo de marge), "
+                f"il reste {_go(libre)}. Libérez de la place, décochez « Ne rien effacer » pour déplacer "
+                f"au lieu de copier, ou choisissez une photothèque sur un disque plus grand.")
+
+        def un(m, cible):
+            src = Path(m["origine"])
+            if not src.exists():
+                return False
+            if shutil.disk_usage(bib).free < MARGE_DISQUE // 2:
+                raise RuntimeError("Le disque de la photothèque est presque plein : rangement arrêté. "
+                                   "Rien n'a été perdu ; libérez de la place puis relancez.")
+            try:
+                verifie = transferer(src, cible, deplacer, m["sha1"])
+                bilan["verifies"] += verifie
+                return True
+            except Exception as e:
+                bilan["echecs"].append({"nom": m["nom"], "origine": str(src), "raison": _raison(e)})
+                print("rangement :", e, file=sys.stderr)
+                return False
+
+        # 2) les photos et vidéos
         self.phase("Rangement dans la photothèque", len(a_ranger))
         for m in a_ranger:
             if self.arret.is_set():
                 break
             self.etat["fait"] += 1
             self.etat["message"] = m["nom"]
-            src = Path(m["origine"])
-            if not src.exists():
-                continue
-            dossier = self.dossier_cible(m)
-            cible = _libre(dossier / src.name)
-            try:
-                dossier.mkdir(parents=True, exist_ok=True)
-                (shutil.move if deplacer else shutil.copy2)(str(src), str(cible))
+            cible = _libre(self.dossier_cible(m) / Path(m["origine"]).name)
+            if un(m, cible):
                 cat.maj(m["id"], chemin=str(cible), statut="garde")
-            except Exception as e:
-                print("rangement :", e, file=sys.stderr)
+                bilan["ranges"] += 1
 
-        if deplacer:  # les doublons sont mis de côté, jamais effacés
+        # 3) Live Photos et RAW : à côté de leur photo
+        compagnons = cat.q("""SELECT c.*, p.chemin chemin_photo FROM medias c JOIN medias p ON p.id=c.compagnon_de
+                              WHERE c.statut='compagnon' AND c.chemin IS NULL AND p.chemin IS NOT NULL""")
+        self.phase("Rangement des Live Photos et RAW", len(compagnons))
+        for m in compagnons:
+            if self.arret.is_set():
+                break
+            self.etat["fait"] += 1
+            cible = _libre(Path(m["chemin_photo"]).parent / Path(m["origine"]).name)
+            if un(m, cible):
+                cat.maj(m["id"], chemin=str(cible))
+
+        # 4) en mode « déplacer », les doublons sont mis de côté (jamais effacés)
+        if deplacer and not self.arret.is_set():
             dbl = cat.q("SELECT * FROM medias WHERE statut='doublon' AND chemin IS NULL")
             self.phase("Mise de côté des doublons", len(dbl))
             for m in dbl:
+                if self.arret.is_set():
+                    break
                 self.etat["fait"] += 1
-                src = Path(m["origine"])
-                if not src.exists():
-                    continue
-                cible = _libre(cat.bibliotheque / "Doublons" / src.name)
-                try:
-                    cible.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(src), str(cible))
+                cible = _libre(bib / "Doublons" / Path(m["origine"]).name)
+                if un(m, cible):
                     cat.maj(m["id"], chemin=str(cible))
-                except Exception:
-                    pass
         self.albums_personnes()
         self.ecrire_index()
 
@@ -446,6 +559,19 @@ def _meme_cadrage(a, b):
     return abs(ra - rb) / max(ra, rb) < 0.03 or abs(ra - 1 / rb) / max(ra, 1 / rb) < 0.03
 
 
+def _meme_moment(a, b):
+    """Pris au même moment (à 2 minutes près) — ou date inconnue pour l'un des deux."""
+    if "fichier" in (a["date_src"], b["date_src"]) or not a["date"] or not b["date"]:
+        return True
+    return abs((datetime.fromisoformat(a["date"]) - datetime.fromisoformat(b["date"])).total_seconds()) <= 120
+
+
+def _meme_video(ha, hb):
+    """Empreintes de 3 images (3 × 16 caractères) : la même vidéo, même recompressée ou réduite."""
+    d = [distance(ha[i:i + 16], hb[i:i + 16]) for i in (0, 16, 32)]
+    return max(d) <= SEUIL_VIDEO_MAX and sum(d) <= 3 * SEUIL_VIDEO_MOY
+
+
 def _prises_differentes(a, b):
     """Deux photos avec chacune leur date de prise de vue, différente : ce sont deux prises (rafale),
     pas une copie de la même photo."""
@@ -461,3 +587,62 @@ def _libre(p: Path):
         if not q.exists():
             return q
         k += 1
+
+
+def _meme_disque(a: Path, b: Path):
+    try:
+        return os.stat(a).st_dev == os.stat(b).st_dev
+    except OSError:
+        return False
+
+
+def _go(octets):
+    return f"{octets / 1e9:.1f} Go".replace(".", ",") if octets >= 1e8 else f"{max(1, round(octets / 1e6))} Mo"
+
+
+def _raison(e):
+    if isinstance(e, PermissionError):
+        return "accès refusé"
+    if isinstance(e, FileNotFoundError):
+        return "fichier introuvable (disque débranché ?)"
+    if isinstance(e, ErreurCopie):
+        return str(e)
+    return str(e) or e.__class__.__name__
+
+
+class ErreurCopie(Exception):
+    pass
+
+
+def transferer(src: Path, cible: Path, deplacer: bool, sha_connu=None):
+    """Copie (ou déplace) un fichier en vérifiant que la copie est identique avant d'effacer quoi que ce soit.
+    Renvoie 1 si la copie a été vérifiée, 0 pour un simple renommage sur le même disque."""
+    cible.parent.mkdir(parents=True, exist_ok=True)
+    if deplacer and _meme_disque(src, cible.parent):
+        os.rename(src, cible)  # même disque : le fichier ne bouge pas physiquement, aucun risque
+        return 0
+    tmp = cible.with_name(cible.name + ".copie-en-cours")
+    try:
+        h = hashlib.sha1()
+        with open(src, "rb") as f, open(tmp, "wb") as g:
+            for bloc in iter(lambda: f.read(1 << 20), b""):
+                h.update(bloc)
+                g.write(bloc)
+            g.flush()
+            os.fsync(g.fileno())
+        shutil.copystat(src, tmp)
+        sha_src = h.hexdigest()
+        if sha_connu and sha_connu != sha_src:
+            raise ErreurCopie("le fichier d'origine a changé pendant la copie")
+        if os.path.getsize(tmp) != os.path.getsize(src) or analyse.sha1(tmp) != sha_src:
+            raise ErreurCopie("copie abîmée (disque ou clé USB défaillant ?) : l'original est conservé")
+        os.replace(tmp, cible)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    if deplacer:
+        os.unlink(src)
+    return 1

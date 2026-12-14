@@ -52,7 +52,10 @@ class Catalogue:
         # colonnes ajoutées après la première version (tri manuel et corbeille)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(medias)")}
         for col, typ in (("verifie", "INTEGER"), ("corbeille_de", "TEXT"), ("corbeille_statut", "TEXT"),
-                         ("corbeille_date", "TEXT")):
+                         ("corbeille_date", "TEXT"),
+                         # version 3 : qualité, catégorie, empreinte vidéo, compagnons (Live Photo, RAW)
+                         ("nettete", "REAL"), ("luminosite", "REAL"), ("categorie", "TEXT"), ("vhash", "TEXT"),
+                         ("compagnon_de", "INTEGER"), ("analyse_v", "INTEGER")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE medias ADD COLUMN {col} {typ}")
         self.db.commit()
@@ -83,16 +86,19 @@ class Catalogue:
                     [*champs.values(), mid])
 
     def connus(self):
-        """origine -> (taille, mtime) de tout ce qui est déjà au catalogue."""
+        """origine -> (taille, mtime, version d'analyse) de tout ce qui est déjà au catalogue."""
         with self.lock:
-            return {r[0]: (r[1], r[2] or 0) for r in self.db.execute("SELECT origine, taille, mtime FROM medias")}
+            return {r[0]: (r[1], r[2] or 0, r[3] or 0)
+                    for r in self.db.execute("SELECT origine, taille, mtime, analyse_v FROM medias")}
 
     def enregistrer_analyse(self, info, mini, visages):
         """Enregistre un fichier analysé, sa miniature et ses visages, sans valider tout de suite
         (on valide par lots avec valider() : beaucoup plus rapide)."""
         cles = list(info)
+        # un fichier déjà connu (modifié, ou analysé par une ancienne version) garde sa place et ses décisions
+        gardes = {"origine", "statut", "chemin", "meilleur_id", "raison", "source", "compagnon_de"}
         sql = (f"INSERT INTO medias ({','.join(cles)}) VALUES ({','.join('?' * len(cles))}) "
-               f"ON CONFLICT(origine) DO UPDATE SET {','.join(f'{k}=excluded.{k}' for k in cles if k != 'origine')}")
+               f"ON CONFLICT(origine) DO UPDATE SET {','.join(f'{k}=excluded.{k}' for k in cles if k not in gardes)}")
         with self.lock:
             self.db.execute(sql, [info[k] for k in cles])
             mid = self.db.execute("SELECT id FROM medias WHERE origine=?", (info["origine"],)).fetchone()[0]

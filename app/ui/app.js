@@ -53,12 +53,76 @@ const ICONES = {
 const icone = (n, coul = "currentColor", t = 18) =>
   `<svg width="${t}" height="${t}" viewBox="0 0 24 24" fill="none" stroke="${coul}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONES[n]}"/></svg>`;
 
-function vignette(m, extra = "") {
+function vignette(m, extra = "", { coche = false, taille = false } = {}) {
   const style = m.mini ? `style="background-image:url('${mini(m.id)}')"` : "";
   const video = m.type === "video" ? `<span class="duree"><svg width="9" height="9" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="${ICONES.play}"/></svg>${m.duree ? duree(m.duree) : "Vidéo"}</span>` : "";
   const sans = m.mini ? "" : " sans";
-  return `<button type="button" class="vig${sans} ${extra}" data-id="${m.id}" ${style} aria-label="${e(m.nom)}">${m.mini ? "" : e((m.nom || "").split(".").pop().toUpperCase())}${video}</button>`;
+  const comp = m.compagnons || [];
+  const badges = (comp.includes("live") ? `<span class="badge">LIVE</span>` : "") + (comp.includes("raw") ? `<span class="badge">RAW</span>` : "");
+  const t = taille && m.taille ? `<span class="poids">${go(m.taille)}</span>` : "";
+  const c = coche ? `<span class="coche" aria-hidden="true">${icone("ok", "#fff", 14)}</span>` : "";
+  return `<button type="button" class="vig${sans} ${extra}" data-id="${m.id}" ${style} aria-label="${e(m.nom)}">${m.mini ? "" : e((m.nom || "").split(".").pop().toUpperCase())}${badges ? `<span class="badges">${badges}</span>` : ""}${video}${t}${c}</button>`;
 }
+
+// ------------------------------------------------------------------ sélection multiple (Photothèque, Nettoyer)
+// Cliquer sur la coche d'une vignette la sélectionne ; dès qu'il y a une sélection, un clic sélectionne,
+// Maj+clic sélectionne toute une plage. La barre du bas propose « Corbeille » ou « Garder ».
+const SEL = { ids: new Set(), dernier: null, apres: null };
+function selection(conteneur, apres) {
+  SEL.ids.clear(); SEL.dernier = null; SEL.apres = apres;
+  majSelection();
+  conteneur.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".vig[data-id]");
+    const tout = ev.target.closest("[data-tout]");
+    if (tout) {
+      const ids = [...conteneur.querySelectorAll(`[data-groupe="${tout.dataset.tout}"] .vig[data-id]`)].map((v) => +v.dataset.id);
+      const ajouter = ids.some((i) => !SEL.ids.has(i));
+      ids.forEach((i) => (ajouter ? SEL.ids.add(i) : SEL.ids.delete(i)));
+      return majSelection(conteneur);
+    }
+    if (!b) return;
+    const id = +b.dataset.id;
+    if (!SEL.ids.size && !ev.target.closest(".coche") && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) return ouvrirFiche(id);
+    ev.preventDefault();
+    if (ev.shiftKey && SEL.dernier !== null) {
+      const toutes = [...conteneur.querySelectorAll(".vig[data-id]")].map((v) => +v.dataset.id);
+      const [a, z] = [toutes.indexOf(SEL.dernier), toutes.indexOf(id)].sort((x, y) => x - y);
+      toutes.slice(a, z + 1).forEach((i) => SEL.ids.add(i));
+    } else if (SEL.ids.has(id)) SEL.ids.delete(id);
+    else SEL.ids.add(id);
+    SEL.dernier = id;
+    majSelection(conteneur);
+  });
+  conteneur.addEventListener("dblclick", (ev) => { const b = ev.target.closest(".vig[data-id]"); if (b && SEL.ids.size) ouvrirFiche(+b.dataset.id); });
+}
+function majSelection(conteneur = vue) {
+  conteneur.querySelectorAll(".vig[data-id]").forEach((v) => v.classList.toggle("selectionnee", SEL.ids.has(+v.dataset.id)));
+  vue.classList.toggle("en-selection", SEL.ids.size > 0);
+  let barre = $("#barre-selection");
+  if (!SEL.ids.size) { barre?.remove(); return; }
+  if (!barre) {
+    barre = document.createElement("div");
+    barre.id = "barre-selection"; barre.className = "barre-selection";
+    barre.innerHTML = `<b id="sel-n"></b><button class="lien" id="sel-aucun">Tout désélectionner</button><span style="flex:1"></span>
+      <button class="btn" id="sel-garder" title="Ces fichiers ne seront plus proposés dans « Trier » ni « Nettoyer »">${icone("ok", "#15803D", 16)} Garder</button>
+      <button class="btn rouge" id="sel-corbeille">${icone("corbeille", "#fff", 16)} Mettre à la corbeille</button>`;
+    document.body.appendChild(barre);
+    $("#sel-aucun").onclick = () => { SEL.ids.clear(); majSelection(); };
+    $("#sel-garder").onclick = async () => {
+      const ids = [...SEL.ids]; await api("garder_plusieurs", { ids });
+      toast(`${nb(ids.length)} fichier${ids.length > 1 ? "s" : ""} gardé${ids.length > 1 ? "s" : ""}.`);
+      SEL.ids.clear(); majSelection(); await rafraichirEtat(); SEL.apres?.();
+    };
+    $("#sel-corbeille").onclick = async () => {
+      const ids = [...SEL.ids]; const r = await api("corbeille_plusieurs", { ids });
+      toast(`${nb(r.n)} fichier${r.n > 1 ? "s" : ""} dans la corbeille (récupérable${r.n > 1 ? "s" : ""} à tout moment).`);
+      SEL.ids.clear(); majSelection(); await rafraichirEtat(); SEL.apres?.();
+    };
+  }
+  $("#sel-n").textContent = `${nb(SEL.ids.size)} sélectionné${SEL.ids.size > 1 ? "s" : ""}`;
+}
+window.addEventListener("hashchange", () => { SEL.ids.clear(); $("#barre-selection")?.remove(); vue.classList.remove("en-selection"); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && SEL.ids.size && !$("#voile-fiche") && !$("#voile-confirmer")) { SEL.ids.clear(); majSelection(); } });
 
 // ------------------------------------------------------------------ état global
 const S = { etat: null, resume: null, sources: [], options: { meilleur: true, reduites: true, copier: true, rafales: false, visages: true }, suivi: null };
@@ -73,6 +137,7 @@ async function rafraichirEtat() {
     $("#nb-doublons").textContent = S.resume.d ? nb(S.resume.d) : "";
     $("#nb-trier").textContent = S.resume.a_trier ? nb(S.resume.a_trier) : "";
     $("#nb-corbeille").textContent = S.resume.corbeille ? nb(S.resume.corbeille) : "";
+    $("#nb-nettoyer").textContent = S.resume.nettoyer ? nb(S.resume.nettoyer) : "";
     $("#pied").innerHTML = `Photothèque :<br>${e(S.etat.bibliotheque)}<br><button class="lien" id="ouvrir-biblio">Ouvrir le dossier</button><br>Version ${e(S.etat.version)}`;
     $("#ouvrir-biblio").onclick = () => api("ouvrir_bibliotheque");
   }
@@ -81,8 +146,8 @@ async function rafraichirEtat() {
 
 // suivi des tâches longues (analyse, rangement) avec la fenêtre de progression
 const PHASES = {
-  analyser: ["Recherche des photos et vidéos", "Lecture des dates, lieux et visages", "Recherche des doublons", "Recherche des lieux (Internet)", "Regroupement des visages"],
-  ranger: ["Rangement dans la photothèque", "Mise de côté des doublons"],
+  analyser: ["Recherche des photos et vidéos", "Lecture des exports Google Photos / Facebook", "Lecture des dates, lieux et visages", "Recherche des doublons", "Recherche des lieux", "Regroupement des visages"],
+  ranger: ["Rangement dans la photothèque", "Rangement des Live Photos et RAW", "Mise de côté des doublons"],
 };
 function suivre() {
   clearInterval(S.suivi);
@@ -102,7 +167,7 @@ function suivre() {
       await rafraichirEtat();
       if (t.erreur) toast("Erreur : " + t.erreur);
       else if (t.tache === "analyser") toast("Analyse terminée.");
-      else if (t.tache === "ranger") toast("C'est rangé ! Tout est dans la photothèque.");
+      else if (t.tache === "ranger") afficherBilan(t.bilan);
       if (t.tache !== "compter") route();
       else majComptes(true);
     }
@@ -118,7 +183,7 @@ function afficherProgres(t) {
     $("#p-stop").onclick = () => { api("arreter"); $("#p-stop").textContent = "Arrêt en cours…"; };
   }
   $("#p-titre").textContent = t.tache === "ranger" ? "Rangement en cours…" : "Analyse en cours…";
-  const ph = PHASES[t.tache] || [t.phase];
+  const ph = (PHASES[t.tache] || [t.phase]).filter((p) => p === t.phase || !p.startsWith("Lecture des exports") || t.phase === p);
   const i = ph.indexOf(t.phase);
   $("#p-etapes").innerHTML = ph.map((p, k) => `<div class="${k < i ? "ok" : k === i ? "encours" : ""}">${k < i ? "✓" : k === i ? "›" : "·"} ${e(p)}</div>`).join("");
   const barre = $("#p-barre");
@@ -129,12 +194,27 @@ function afficherProgres(t) {
 }
 function fermerProgres() { $("#voile-progres")?.remove(); }
 
+// bilan du rangement : chaque copie a été vérifiée ; les fichiers en échec sont listés (ils n'ont pas bougé)
+function afficherBilan(b) {
+  if (!b) return toast("C'est rangé ! Tout est dans la photothèque.");
+  if (!b.echecs.length) return toast(`C'est rangé ! ${nb(b.ranges)} fichier${b.ranges > 1 ? "s" : ""} dans la photothèque${b.verifies ? `, ${nb(b.verifies)} copie${b.verifies > 1 ? "s" : ""} vérifiée${b.verifies > 1 ? "s" : ""}` : ""}.`);
+  const v = document.createElement("div");
+  v.className = "voile"; v.id = "voile-bilan";
+  v.innerHTML = `<div class="boite large" role="dialog" aria-labelledby="b-titre">
+    <h2 id="b-titre" style="font-size:20px">${nb(b.ranges)} fichier${b.ranges > 1 ? "s" : ""} rangé${b.ranges > 1 ? "s" : ""}, ${nb(b.echecs.length)} n'${b.echecs.length > 1 ? "ont" : "a"} pas pu l'être</h2>
+    <div class="info-bleue">${icone("info", "#1D4ED8", 18)}Rien n'est perdu : ces fichiers sont restés à leur place d'origine. Vérifiez le disque ou la clé USB, puis relancez « Rassembler ».</div>
+    <div class="liste-echecs">${b.echecs.slice(0, 300).map((x) => `<div><b>${e(x.nom)}</b><span class="muted">${e(x.raison)}</span><small class="muted">${e(x.origine)}</small></div>`).join("")}</div>
+    <div style="display:flex;justify-content:flex-end"><button class="btn principal" id="b-ok">J'ai compris</button></div></div>`;
+  document.body.appendChild(v);
+  $("#b-ok").onclick = () => v.remove();
+}
+
 // ------------------------------------------------------------------ navigation
 async function route() {
   const nom = (location.hash.slice(1).split("?")[0]) || "rassembler";
   document.querySelectorAll("nav.menu a").forEach((a) => a.classList.toggle("actif", a.dataset.vue === nom));
   if (!S.etat.bibliotheque) return vue_accueil();
-  const f = { rassembler: vue_rassembler, phototheque: vue_phototheque, rechercher: vue_rechercher, personnes: vue_personnes, lieux: vue_lieux, doublons: vue_doublons, trier: vue_trier, corbeille: vue_corbeille }[nom] || vue_rassembler;
+  const f = { rassembler: vue_rassembler, phototheque: vue_phototheque, rechercher: vue_rechercher, personnes: vue_personnes, lieux: vue_lieux, doublons: vue_doublons, trier: vue_trier, corbeille: vue_corbeille, nettoyer: vue_nettoyer }[nom] || vue_rassembler;
   vue.scrollTop = 0;
   await f();
 }
@@ -214,7 +294,7 @@ async function vue_rassembler() {
       <section class="carte" aria-label="Options">
         <h2 style="margin-bottom:6px">Doublons et options</h2>
         ${opt("meilleur", "Garder la meilleure version", "La plus grande, avec date et GPS.")}
-        ${opt("reduites", "Repérer les copies réduites", "Photos renvoyées par WhatsApp ou e-mail.")}
+        ${opt("reduites", "Repérer les copies réduites", "Photos et vidéos renvoyées par WhatsApp ou e-mail, même recompressées.")}
         ${opt("copier", "Ne rien effacer", S.options.copier ? "Vos fichiers d'origine restent en place, tout est copié." : "Les fichiers sont déplacés ; les doublons vont dans « Doublons ».")}
         ${opt("rafales", "Regrouper les rafales", "Vous choisissez la meilleure de chaque série.")}
         ${opt("visages", "Reconnaître les visages", "Sur cet ordinateur uniquement, rien n'est envoyé.")}
@@ -266,21 +346,30 @@ async function compterSources() {
 // ------------------------------------------------------------------ Photothèque
 async function vue_phototheque() {
   let page = 0, items = [];
-  vue.innerHTML = `<header class="entete"><div><h1>Photothèque</h1><p>${nb(S.resume.u)} photos et vidéos, des plus récentes aux plus anciennes.</p></div></header><div id="liste"></div><div style="text-align:center"><button class="btn" id="plus" hidden>Voir plus</button></div>`;
+  vue.innerHTML = `<header class="entete"><div><h1>Photothèque</h1><p>${nb(S.resume.u)} photos et vidéos, des plus récentes aux plus anciennes. Cochez des photos (ou une journée entière) pour les mettre à la corbeille d'un coup.</p></div></header><div id="liste"></div><div style="text-align:center"><button class="btn" id="plus" hidden>Voir plus</button></div>`;
   if (!S.resume.u) { $("#liste").innerHTML = `<div class="vide"><b>Votre photothèque est vide</b>Allez dans « Rassembler » pour retrouver vos photos.</div>`; return; }
-  async function charger() {
+  const jour = (iso) => { const d = new Date(iso); const j = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }); return j.charAt(0).toUpperCase() + j.slice(1); };
+  async function charger(reset) {
+    if (reset) { page = 0; items = []; }
     const r = await api("photos", { page, par_page: 240 });
     items = items.concat(r.items);
-    const groupes = {};
-    items.forEach((m) => { const k = (m.date || "").slice(0, 7); (groupes[k] = groupes[k] || []).push(m); });
-    $("#liste").innerHTML = Object.entries(groupes).map(([k, g]) => {
+    const mois = {};
+    items.forEach((m) => { const k = (m.date || "").slice(0, 7); ((mois[k] = mois[k] || {})[(m.date || "").slice(0, 10)] ||= []).push(m); });
+    $("#liste").innerHTML = Object.entries(mois).map(([k, jours]) => {
       const [a, mo] = k.split("-");
-      const lieux = [...new Set(g.map((m) => m.lieu).filter(Boolean))].slice(0, 3).join(" · ");
-      return `<h2 class="mois-titre">${MOIS[+mo - 1] || ""} ${a} <span>· ${g.length}${lieux ? " · " + e(lieux) : ""}</span></h2><div class="grille-photos" style="margin-top:10px">${g.map((m) => vignette(m)).join("")}</div>`;
+      const tous = Object.values(jours).flat();
+      const lieux = [...new Set(tous.map((m) => m.lieu).filter(Boolean))].slice(0, 3).join(" · ");
+      return `<section data-groupe="${k}"><h2 class="mois-titre"><button class="tout" data-tout="${k}" aria-label="Sélectionner le mois">${icone("ok", "#fff", 12)}</button>${MOIS[+mo - 1] || ""} ${a} <span>· ${tous.length}${lieux ? " · " + e(lieux) : ""}</span></h2>
+        <div class="jours">${Object.entries(jours).map(([d, g]) => {
+          const l = [...new Set(g.map((m) => m.lieu).filter(Boolean))].slice(0, 2).join(" · ");
+          return `<div data-groupe="${d}" class="jour"><h3 class="jour-titre"><button class="tout" data-tout="${d}" aria-label="Sélectionner la journée">${icone("ok", "#fff", 11)}</button>${jour(d)}${l ? ` <span>· ${e(l)}</span>` : ""}</h3>
+            <div class="grille-photos">${g.map((m) => vignette(m, "", { coche: true })).join("")}</div></div>`;
+        }).join("")}</div></section>`;
     }).join("");
     $("#plus").hidden = items.length >= r.total;
-    $("#liste").onclick = (ev) => { const b = ev.target.closest(".vig"); if (b) ouvrirFiche(+b.dataset.id); };
+    majSelection($("#liste"));
   }
+  selection($("#liste"), () => charger(true));
   $("#plus").onclick = () => { page++; charger(); };
   await charger();
 }
@@ -321,6 +410,7 @@ async function vue_rechercher() {
 }
 
 // ------------------------------------------------------------------ fiche d'une photo
+const ORIGINE_DATE = { fichier: "date du fichier, peut-être inexacte", nom: "d'après le nom du fichier", export: "d'après l'export Google Photos / Facebook" };
 function fait(ic, coul, fond, k, v) {
   return `<div class="fait"><span class="pastille" style="background:${fond}">${icone(ic, coul, 15)}</span><span style="flex:1;min-width:0;display:flex;flex-direction:column"><span class="k">${k}</span><span class="v">${v}</span></span></div>`;
 }
@@ -336,14 +426,21 @@ async function ficheDans(el, id) {
   el.innerHTML = `
     <div class="apercu" style="background-image:url('${m.miniature ? mini(m.id) : ""}')"></div>
     <div style="font-size:15px;font-weight:600;overflow-wrap:anywhere">${e(m.nom)} <span class="muted" style="font-weight:400;font-size:13px">· ${go(m.taille)}${m.largeur ? " · " + m.largeur + "×" + m.hauteur : ""}${m.type === "video" && m.duree ? " · " + duree(m.duree) : ""}</span></div>
-    ${fait("quand", "#15803D", "#DCFCE7", "Quand", e(dateLongue(m.date)) + (m.date_src === "fichier" ? ` <span class="muted">(date du fichier)</span>` : ""))}
+    ${fait("quand", "#15803D", "#DCFCE7", "Quand", e(dateLongue(m.date)) + (ORIGINE_DATE[m.date_src] ? ` <span class="muted">(${ORIGINE_DATE[m.date_src]})</span>` : ""))}
     ${fait("ou", "#B45309", "#FEF3C7", "Où", m.lieu ? e(m.lieu) : m.lat != null ? `${m.lat.toFixed(4)}, ${m.lon.toFixed(4)}` : `<span class="muted">Pas de position GPS</span>`)}
     ${fait("qui", "#1D4ED8", "#DBEAFE", "Qui", qui)}
     ${fait("dossier", "#374151", "#F3F4F6", "Rangée dans", m.rangee ? "Photothèque › " + e((m.range_dans || "").split(/[\\/]/).join(" › ")) : `<span class="muted">Pas encore rangée (cliquez sur « Rassembler »)</span>`)}
     ${fait("copie", "#B91C1C", "#FEE2E2", "Venait de", venait)}
+    ${m.compagnons.map((c) => c.raison === "live"
+      ? `<div class="compagnon"><span class="badge">LIVE</span><span style="flex:1">Live Photo : la petite vidéo prise avec la photo</span><button class="btn petit" data-live="${c.id}">${icone("play", "currentColor", 12)} Lire</button></div>`
+      : `<div class="compagnon"><span class="badge">RAW</span><span style="flex:1;overflow-wrap:anywhere">Fichier RAW : ${e(c.nom)} · ${go(c.taille)}<br><small class="muted">Rangé à côté de la photo, il la suit partout (corbeille comprise).</small></span></div>`).join("")}
     ${m.appareil ? `<div class="muted" style="font-size:12px">Appareil : ${e(m.appareil)}</div>` : ""}
     <div class="boutons"><button class="btn principal" id="f-ouvrir">Ouvrir</button><button class="btn" id="f-dossier">Afficher dans le dossier</button></div>
     ${m.lat != null ? `<button class="lien" id="f-carte" style="text-align:left">Voir sur la carte</button>` : ""}`;
+  el.querySelectorAll("[data-live]").forEach((b) => (b.onclick = () => {
+    $(".apercu", el).outerHTML = `<video class="apercu" id="f-live" src="/video/${b.dataset.live}?t=${T}" autoplay controls playsinline style="background:#000"></video>`;
+    $("#f-live", el).onerror = () => { b.textContent = "Ouvrir la vidéo"; b.onclick = () => api("ouvrir", { id: +b.dataset.live, montrer: false }); $("#f-live", el).outerHTML = `<div class="apercu" style="background-image:url('${mini(id)}')"></div>`; toast("Cette vidéo s'ouvre dans votre lecteur vidéo."); };
+  }));
   $("#f-ouvrir", el).onclick = () => api("ouvrir", { id, montrer: false });
   $("#f-dossier", el).onclick = () => api("ouvrir", { id, montrer: true });
   $("#f-carte", el)?.addEventListener("click", () => { fermerFiche(); location.hash = `#lieux?lat=${m.lat}&lon=${m.lon}`; });
@@ -413,8 +510,8 @@ async function vue_doublons() {
   const carteDbl = (m, garde) => `<div>${vignette(m)}<b style="color:${garde ? "var(--vert)" : "var(--rouge)"}">${garde ? "Gardée" : m.raison === "reduite" ? "Copie réduite" : m.raison === "rafale" ? "Rafale" : "Identique"}${m.largeur ? " · " + m.largeur + "×" + m.hauteur : ""}</b><small class="muted" style="overflow-wrap:anywhere">${e(m.origine)}</small></div>`;
   vue.innerHTML = `<header class="entete"><div><h1>Doublons</h1><p>${nb(d.total)} doublons repérés (${go(d.octets)}). Pour chaque photo, seule la meilleure version est rangée dans la photothèque.</p></div>
       <div style="display:flex;gap:8px">${d.mis_de_cote ? `<button class="btn danger" id="vider">Supprimer les ${nb(d.mis_de_cote)} doublons mis de côté (${go(d.octets_cote)})</button>` : ""}</div></header>
-    ${d.rafales.length ? `<section class="carte"><h2>Rafales à trier</h2><p class="muted" style="margin:4px 0 12px">Cliquez sur la meilleure photo de chaque série : les autres seront mises de côté.</p>
-      ${d.rafales.map((g) => `<div class="groupe" style="margin-bottom:14px">${g.map((m) => `<div><button type="button" class="vig" data-rafale="${m.rafale}" data-id="${m.id}" style="background-image:url('${mini(m.id)}');border:0;height:100px" aria-label="Garder ${e(m.nom)}"></button><small class="muted">${e(m.nom)}</small></div>`).join("")}</div>`).join("")}</section>` : ""}
+    ${d.rafales.length ? `<section class="carte"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2>Rafales à trier</h2><button class="btn petit" id="plus-nettes">${icone("ok", "currentColor", 14)} Garder la plus nette de chaque rafale</button></div><p class="muted" style="margin:4px 0 12px">Cliquez sur la meilleure photo de chaque série : les autres seront mises de côté. La plus nette est signalée.</p>
+      ${d.rafales.map((g) => `<div class="groupe" style="margin-bottom:14px">${g.map((m) => `<div><button type="button" class="vig${m.plus_nette ? " nette" : ""}" data-rafale="${m.rafale}" data-id="${m.id}" style="background-image:url('${mini(m.id)}');border:0;height:100px" aria-label="Garder ${e(m.nom)}">${m.plus_nette ? `<span class="badges"><span class="badge vert">PLUS NETTE</span></span>` : ""}</button><small class="muted">${e(m.nom)}</small></div>`).join("")}</div>`).join("")}</section>` : ""}
     ${d.groupes.length ? d.groupes.map((g) => `<section class="carte"><div class="groupe">${carteDbl(g.garde, true)}${g.doublons.map((m) => carteDbl(m, false)).join("")}</div></section>`).join("")
       : `<div class="vide"><b>Aucun doublon</b>Les doublons apparaîtront ici après une analyse.</div>`}`;
   $("#vider")?.addEventListener("click", async () => {
@@ -422,8 +519,34 @@ async function vue_doublons() {
       texte: `Les doublons du dossier « Doublons » (${go(d.octets_cote)}) vont être effacés. Les meilleures versions restent dans la photothèque. <strong>Après, vous ne pourrez plus jamais les récupérer.</strong>`, secondes: 10 }))) return;
     const r = await api("vider_doublons"); toast(`${nb(r.supprimes)} doublons supprimés.`); await rafraichirEtat(); vue_doublons();
   });
+  $("#plus-nettes")?.addEventListener("click", async () => { const r = await api("garder_plus_nettes"); toast(`${nb(r.rafales)} rafale${r.rafales > 1 ? "s" : ""} triée${r.rafales > 1 ? "s" : ""} : la plus nette est gardée.`); await rafraichirEtat(); vue_doublons(); });
   vue.querySelectorAll("[data-rafale]").forEach((b) => (b.onclick = async () => { await api("garder_rafale", { rafale: +b.dataset.rafale, id: +b.dataset.id }); toast("Meilleure photo gardée."); await rafraichirEtat(); vue_doublons(); }));
   vue.querySelectorAll(".groupe .vig:not([data-rafale])").forEach((b) => (b.onclick = () => ouvrirFiche(+b.dataset.id)));
+}
+
+// ------------------------------------------------------------------ Nettoyer
+const COCHEES_PAR_DEFAUT = { floues: true, sombres: true, courtes: true };
+const ICONES_NETTOYER = { floues: "info", sombres: "info", captures: "copie", whatsapp: "copie", courtes: "play", lourds: "disque" };
+async function vue_nettoyer(cle) {
+  const sections = await api("a_nettoyer");
+  const total = sections.filter((x) => x.cle !== "lourds").reduce((a, x) => a + x.n, 0);
+  cle = cle || params().s || (sections.find((x) => x.n && x.cle !== "lourds") || sections[0]).cle;
+  const sec = sections.find((x) => x.cle === cle) || sections[0];
+  vue.innerHTML = `<header class="entete"><div><h1>Nettoyer</h1><p>Tri Photos a repéré ${nb(total)} fichier${total > 1 ? "s" : ""} que vous voudrez sûrement supprimer. Tout passe par la corbeille : vous pourrez les récupérer.</p></div></header>
+    <nav class="onglets" aria-label="Catégories">${sections.map((x) => `<button class="onglet${x.cle === sec.cle ? " actif" : ""}" data-s="${x.cle}">${icone(ICONES_NETTOYER[x.cle], "currentColor", 15)}${e(x.titre)}<span>${x.cle === "lourds" ? go(x.octets) : nb(x.n)}</span></button>`).join("")}</nav>
+    <section class="carte" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div style="flex:1;min-width:220px"><h2>${e(sec.titre)}</h2><p class="muted" style="margin:4px 0 0">${e(sec.texte)}${sec.n > sec.items.length ? ` Voici les ${nb(sec.items.length)} premiers.` : ""}</p></div>
+        ${sec.items.length ? `<button class="btn petit" id="n-tout">Tout sélectionner</button>` : ""}</div>
+      <div id="n-grille" data-groupe="n">${sec.items.length ? `<div class="grille-photos">${sec.items.map((m) => vignette(m, "", { coche: true, taille: sec.cle === "lourds" })).join("")}</div>`
+        : `<div class="vide" style="padding:40px 10px"><b>Rien à nettoyer ici</b>Tout est propre dans cette catégorie.</div>`}</div>
+    </section>`;
+  vue.querySelectorAll("[data-s]").forEach((b) => (b.onclick = () => vue_nettoyer(b.dataset.s)));
+  selection($("#n-grille"), () => vue_nettoyer(sec.cle));
+  if (COCHEES_PAR_DEFAUT[sec.cle]) { sec.items.forEach((m) => SEL.ids.add(m.id)); majSelection($("#n-grille")); }
+  $("#n-tout")?.addEventListener("click", () => {
+    const ids = sec.items.map((m) => m.id); const tous = ids.every((i) => SEL.ids.has(i));
+    ids.forEach((i) => (tous ? SEL.ids.delete(i) : SEL.ids.add(i))); majSelection($("#n-grille"));
+  });
 }
 
 // ------------------------------------------------------------------ confirmation avec compte à rebours

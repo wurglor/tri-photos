@@ -1,6 +1,6 @@
 # Tri Photos
 
-Rassemble **toutes** vos photos et vidéos éparpillées (ordinateur, disques externes, clés USB, WhatsApp, exports Google Photos / iCloud) dans **une seule photothèque**, triée **par date, par lieu et par personne**, **sans aucun doublon**, puis vous permet de **retrouver** n'importe quelle photo en tapant par exemple « Léa à Marseille en 2024 ».
+Rassemble **toutes** vos photos et vidéos éparpillées (ordinateur, disques externes, clés USB, WhatsApp, exports Google Photos / Facebook / Instagram / iCloud) dans **une seule photothèque**, triée **par date, par lieu et par personne**, **sans aucun doublon**, puis vous permet de **retrouver** n'importe quelle photo en tapant par exemple « Léa à Marseille en 2024 ».
 
 Fonctionne sur **Windows** et **Mac**.
 
@@ -30,13 +30,14 @@ L'appli n'est pas signée (la signature Apple et Microsoft est payante), donc le
 | Écran | À quoi il sert |
 |---|---|
 | **Rassembler** | Cochez où chercher (Images, Téléchargements, Bureau, disques, clés USB…), cliquez **Analyser** : vous voyez le bilan (fichiers trouvés, doublons, place libérée) **sans que rien ne bouge**. Puis **Rassembler** range tout. |
-| **Photothèque** | Toutes vos photos et vidéos, mois par mois, avec les lieux. |
+| **Photothèque** | Toutes vos photos et vidéos, jour par jour, avec les lieux. Cochez des photos (ou une journée entière, Maj+clic pour une plage) pour les mettre à la corbeille ou les marquer « gardées » d'un coup. |
 | **Rechercher** | Tapez « Léa à Marseille en 2024 », « vidéos de juillet », « Rome »… Chaque photo a sa **fiche** : quand, où, qui, où elle est rangée, d'où elle venait et quelles copies ont été retirées. |
 | **Personnes** | Les visages reconnus. Donnez-leur un nom (« Qui est-ce ? ») ; deux visages avec le même nom sont réunis. |
 | **Lieux** | La carte du monde de vos photos. |
-| **Doublons** | Les doublons repérés, les rafales à trier, et le bouton pour libérer la place. |
+| **Doublons** | Les doublons repérés (photos **et vidéos**), les rafales à trier (la plus nette est signalée, un bouton la garde partout d'un coup), et le bouton pour libérer la place. |
+| **Nettoyer** | Ce que vous voudrez sûrement supprimer : **photos floues**, **trop sombres**, **captures d'écran**, **images reçues par WhatsApp**, **vidéos de moins de 2 secondes**, et **les plus gros fichiers**. Tout passe par la corbeille. |
 | **Trier** | Les photos et vidéos une par une, en grand : **Garder** (→) ou **Supprimer** (←), ou glissez la photo à droite / à gauche. **Annuler** (Ctrl+Z) revient en arrière. Les vidéos se lisent directement (vitesse ×2 possible). |
-| **Corbeille** | Ce que vous avez supprimé dans « Trier ». **Récupérer** remet le fichier à sa place ; **Vider la corbeille** l'efface pour de bon, après un compte à rebours de 10 secondes pour vous laisser réfléchir. |
+| **Corbeille** | Ce que vous avez supprimé (Trier, Nettoyer, Photothèque). **Récupérer** remet le fichier à sa place ; **Vider la corbeille** l'efface pour de bon, après un compte à rebours de 10 secondes pour vous laisser réfléchir. |
 
 ### Comment c'est rangé
 
@@ -44,6 +45,10 @@ L'appli n'est pas signée (la signature Apple et Microsoft est payante), donc le
 Photothèque/
   2024/
     07 Juillet - Marseille, France/
+      IMG_7001.JPG
+      IMG_7001.MOV    ← la Live Photo reste à côté de sa photo
+      DSC_0001.JPG
+      DSC_0001.NEF    ← le RAW aussi
     08 Août - Rome, Italie/
   Personnes/
     Léa/              ← liens vers ses photos (aucune place en plus)
@@ -55,14 +60,24 @@ Photothèque/
 ### Doublons : comment ça marche
 
 - **Identiques** : même contenu exact, même si le nom est différent.
-- **Copies réduites** : la même photo renvoyée par WhatsApp ou e-mail (plus petite, recompressée).
+- **Copies réduites** : la même photo ou **vidéo** renvoyée par WhatsApp ou e-mail (plus petite, recompressée).
 - **La meilleure version est gardée** : la plus grande, avec la date et la position GPS.
 - **Rien n'est effacé sans vous** : avec « Ne rien effacer » (par défaut), vos fichiers d'origine restent en place et tout est **copié**. Sinon, les fichiers sont **déplacés** et les doublons vont dans le dossier « Doublons », que vous videz depuis l'écran Doublons quand vous voulez.
-- **Rafales** (option) : les photos prises à la suite, presque identiques ; vous choisissez la meilleure.
+- **Rafales** (option) : les photos prises à la suite, presque identiques ; vous choisissez la meilleure (la plus nette est signalée).
+- **Live Photos (iPhone) et RAW + JPEG** : ce ne sont pas des doublons. La petite vidéo d'une Live Photo et le fichier RAW sont des « compagnons » : ils sont rangés à côté de leur photo et la suivent (corbeille comprise).
+
+### Rangement sûr
+
+- Avant de commencer, l'appli **vérifie qu'il y a assez de place** sur le disque de la photothèque (avec 500 Mo de marge).
+- **Chaque copie est relue et comparée à l'original** avant que quoi que ce soit soit effacé. Si une copie est abîmée (clé USB défaillante, disque débranché…), l'original reste en place et le fichier apparaît dans le bilan de fin.
+
+### Exports Google Photos, Facebook, Instagram
+
+Dans ces exports, la date et le lieu de beaucoup de photos ne sont plus dans la photo mais dans des fichiers `.json` à côté. Ajoutez simplement le dossier de l'export dans « Rassembler » : l'appli lit ces `.json` et remet chaque photo à la bonne date et au bon endroit.
 
 ### Vie privée
 
-La reconnaissance des visages se fait **sur votre ordinateur**. Seules les coordonnées GPS sont envoyées à OpenStreetMap pour connaître le nom de la ville, et les fonds de carte viennent d'OpenStreetMap.
+Tout se fait **sur votre ordinateur** : reconnaissance des visages, et nom des lieux (une liste de 130 000 villes du monde est intégrée à l'appli, données [GeoNames](https://www.geonames.org) CC-BY 4.0). Seuls les fonds de la carte de l'écran Lieux viennent d'Internet (OpenStreetMap).
 
 ## 🛠️ Améliorer l'appli
 
@@ -76,9 +91,11 @@ Le code est rangé par rôle :
 | `app/ui/` | **L'interface** (HTML, `style.css` pour les couleurs, `app.js` pour les écrans) |
 | `app/serveur.py` | Les fonctions que l'interface appelle (recherche, fiche, personnes…) |
 | `app/rassembler.py` | Le moteur : fouiller, doublons, rangement |
-| `app/analyse.py` | Lecture des dates, GPS, vidéos |
+| `app/analyse.py` | Lecture des dates, GPS, vidéos, RAW, netteté, captures d'écran |
+| `app/exports.py` | Dates et lieux des exports Google Photos / Facebook / Instagram |
 | `app/visages.py` | Reconnaissance des visages |
-| `app/lieux.py` | GPS → « Ville, Pays » |
+| `app/lieux.py` | GPS → « Ville, Pays », sans Internet (`app/donnees/`, refaites avec `outils/preparer_villes.py`) |
+| `app/corbeille.py` | Corbeille : mettre de côté, récupérer, supprimer définitivement |
 | `app/catalogue.py` | La base de données (`.triphotos/catalogue.db` dans la photothèque) |
 
 **Tester sur votre ordinateur** (avec Python 3.12) :

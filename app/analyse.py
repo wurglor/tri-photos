@@ -1,11 +1,15 @@
 """Lecture des informations d'un fichier : date, GPS, appareil, taille,
-empreinte visuelle (dhash) et image réduite pour les miniatures et les visages."""
+empreinte visuelle (dhash), qualité (netteté, luminosité), catégorie (capture d'écran, WhatsApp)
+et image réduite pour les miniatures et les visages."""
 import hashlib
+import io
+import mmap
 import re
 import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageOps
 
 from .config import PHOTO_EXT, RAW_EXT, VIDEO_EXT
@@ -18,6 +22,7 @@ except ImportError:
 
 Image.MAX_IMAGE_PIXELS = 300_000_000
 EXIF_IFD, GPS_IFD = 34665, 34853
+ANALYSE_V = 3  # à augmenter quand l'analyse s'enrichit : les fichiers déjà vus sont relus une fois
 
 
 def type_de(p: Path):
@@ -93,45 +98,168 @@ def dhash(img, taille=8):
 TAILLE_TRAVAIL = 1280  # côté max de l'image utilisée pour miniature, doublons et visages
 
 
+def _lire_exif(exif, info):
+    """Date de prise de vue, GPS et appareil depuis un bloc EXIF (Pillow)."""
+    if not exif:
+        return
+    try:
+        sub = exif.get_ifd(EXIF_IFD)
+    except Exception:
+        sub = {}
+    if "date" not in info or info.get("date_src") != "exif":
+        for d in (sub.get(36867), sub.get(36868), exif.get(36867), exif.get(306)):
+            d = d and _date_exif(d)
+            if d:
+                info["date"], info["date_src"] = d, "exif"
+                break
+    if "lat" not in info:
+        try:
+            gps = _gps(exif.get_ifd(GPS_IFD))
+        except Exception:
+            gps = None
+        if gps:
+            info["lat"], info["lon"] = gps
+    if "appareil" not in info:
+        app = " ".join(str(exif.get(t, "")).strip("\x00 ") for t in (271, 272)).strip()
+        if app:
+            info["appareil"] = app[:60]
+
+
+def _reduire(img, exif=None):
+    """Image de travail RGB (1280 px max), décodée directement en taille réduite quand c'est un JPEG."""
+    w, h = img.size
+    k = TAILLE_TRAVAIL / max(w, h, 1)
+    if k < 1:
+        img.draft("RGB", (max(1, int(w * k)), max(1, int(h * k))))
+    img.thumbnail((TAILLE_TRAVAIL, TAILLE_TRAVAIL), Image.BILINEAR, reducing_gap=2.0)
+    img.load()  # avant la fermeture du fichier (les petites images ne sont pas réduites)
+    if exif and exif.get(274, 1) not in (1, None):
+        img = ImageOps.exif_transpose(img)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    return img
+
+
 def analyser_photo(p: Path, info: dict):
     """Complète info et renvoie l'image réduite (RGB, 1280 px max) ou None."""
     if p.suffix.lower() in RAW_EXT:
-        return None  # formats RAW : date du fichier uniquement
+        return analyser_raw(p, info)
     with Image.open(p) as img:
         info["largeur"], info["hauteur"] = img.size
         try:
             exif = img.getexif()
         except Exception:
             exif = None
-        if exif:
-            sub = exif.get_ifd(EXIF_IFD)
-            for tag in (36867, 36868):
-                d = sub.get(tag) and _date_exif(sub[tag])
-                if d:
-                    info["date"], info["date_src"] = d, "exif"
-                    break
-            if "date" not in info and exif.get(306):
-                d = _date_exif(exif[306])
-                if d:
-                    info["date"], info["date_src"] = d, "exif"
-            gps = _gps(exif.get_ifd(GPS_IFD))
-            if gps:
-                info["lat"], info["lon"] = gps
-            app = " ".join(str(exif.get(t, "")).strip("\x00 ") for t in (271, 272)).strip()
-            if app:
-                info["appareil"] = app[:60]
-        # décodage JPEG directement en taille réduite (½, ¼ ou ⅛) : bien plus rapide
-        w, h = img.size
-        k = TAILLE_TRAVAIL / max(w, h, 1)
-        if k < 1:
-            img.draft("RGB", (max(1, int(w * k)), max(1, int(h * k))))
-        img.thumbnail((TAILLE_TRAVAIL, TAILLE_TRAVAIL), Image.BILINEAR, reducing_gap=2.0)
-        img.load()  # avant la fermeture du fichier (les petites images ne sont pas réduites)
-        if exif and exif.get(274, 1) not in (1, None):
-            img = ImageOps.exif_transpose(img)
-        if img.mode != "RGB":
-            img = img.convert("RGB")
-        return img
+        _lire_exif(exif, info)
+        return _reduire(img, exif)
+
+
+class _Morceau(io.RawIOBase):
+    """Le fichier vu à partir d'une position : pour ouvrir un JPEG caché dans un RAW sans le copier."""
+    def __init__(self, f, debut):
+        self.f, self.debut = f, debut
+        f.seek(debut)
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, pos, d=0):
+        self.f.seek(self.debut + pos if d == 0 else pos, d)
+        return self.f.tell() - self.debut
+
+    def tell(self):
+        return self.f.tell() - self.debut
+
+    def readinto(self, b):
+        data = self.f.read(len(b))
+        b[:len(data)] = data
+        return len(data)
+
+
+def analyser_raw(p: Path, info: dict):
+    """Fichiers RAW (appareils photo) : on lit l'EXIF et le plus grand aperçu JPEG caché dans le fichier."""
+    try:  # la plupart des RAW (CR2, NEF, ARW, DNG, PEF…) ont une structure TIFF lisible par Pillow
+        with Image.open(p) as im:
+            _lire_exif(im.getexif(), info)
+    except Exception:
+        pass
+    meilleur, aire = None, 0
+    with open(p, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        if "date" not in info:  # Canon CR3 : EXIF rangé dans des boîtes CMT1/CMT2/CMT4
+            for boite in (b"CMT1", b"CMT2", b"CMT4"):
+                i = mm.find(boite, 0, 4 << 20)
+                if i > 0:
+                    try:
+                        ex = Image.Exif()
+                        ex.load(mm[i + 4:i + 4 + 65536])
+                        if boite == b"CMT4":
+                            ex = {GPS_IFD: dict(ex)}
+                            g = _gps(ex[GPS_IFD])
+                            if g and "lat" not in info:
+                                info["lat"], info["lon"] = g
+                        else:
+                            if 36867 in ex and "date" not in info:
+                                d = _date_exif(ex[36867])
+                                if d:
+                                    info["date"], info["date_src"] = d, "exif"
+                            _lire_exif(ex, info)
+                    except Exception:
+                        pass
+        pos, essais = 0, 0
+        while essais < 40:
+            pos = mm.find(b"\xff\xd8\xff", pos)
+            if pos < 0:
+                break
+            essais += 1
+            try:
+                im = Image.open(_Morceau(f, pos))
+                if im.format == "JPEG" and im.size[0] * im.size[1] > aire:
+                    meilleur, aire = pos, im.size[0] * im.size[1]
+            except Exception:
+                pass
+            pos += 3
+        if meilleur is None:
+            return None
+        im = Image.open(_Morceau(f, meilleur))
+        try:
+            ex = im.getexif()
+        except Exception:
+            ex = None
+        _lire_exif(ex, info)  # Fuji RAF : l'EXIF est dans l'aperçu
+        info["largeur"], info["hauteur"] = im.size
+        return _reduire(im, ex)
+
+
+def qualite(img):
+    """Netteté (variance du laplacien, zone la plus nette de l'image) et luminosité moyenne (0-255)."""
+    g = img.convert("L")
+    g.thumbnail((640, 640), Image.BILINEAR)
+    a = np.asarray(g, dtype=np.float32)
+    if a.shape[0] < 16 or a.shape[1] < 16:
+        return None, float(a.mean())
+    lap = (4 * a[1:-1, 1:-1] - a[:-2, 1:-1] - a[2:, 1:-1] - a[1:-1, :-2] - a[1:-1, 2:])
+    h, w = lap.shape
+    tuiles = [lap[i * h // 4:(i + 1) * h // 4, j * w // 4:(j + 1) * w // 4].var() for i in range(4) for j in range(4)]
+    tuiles.sort()
+    return round(float(tuiles[-2]), 1), round(float(a.mean()), 1)
+
+
+_RE_CAPTURE = re.compile(r"(screenshot|screen shot|capture d.{0,3}[ée]cran|bildschirmfoto|captura de pantalla|"
+                         r"schermata|^scr_|^screen_)", re.I)
+_RE_WHATSAPP = re.compile(r"(^(IMG|VID|AUD|STK|PTT)-\d{8}-WA\d+|^WhatsApp (Image|Video|Vidéo))", re.I)
+
+
+def categorie(p: Path):
+    """« capture » (capture d'écran), « whatsapp » (reçu par WhatsApp) ou None."""
+    dossiers = " / ".join(x.lower() for x in p.parts[-4:-1])
+    if _RE_CAPTURE.search(p.name) or "screenshots" in dossiers or "captures d" in dossiers:
+        return "capture"
+    if _RE_WHATSAPP.search(p.name) or "whatsapp" in dossiers:
+        return "whatsapp"
+    return None
 
 
 # ----------------------------------------------------------------- vidéos
@@ -208,7 +336,8 @@ def analyser_video(p: Path, info: dict):
 
 
 def image_video(p: Path, info: dict):
-    """Une image du milieu de la vidéo (pour la miniature), via OpenCV."""
+    """Trois images de la vidéo (à 20, 50 et 80 %) : la miniature et une empreinte qui reconnaît
+    la même vidéo même recompressée (WhatsApp, réduite…). Via OpenCV."""
     try:
         import cv2
         cap = cv2.VideoCapture(str(p))
@@ -218,25 +347,33 @@ def image_video(p: Path, info: dict):
             info["duree"] = round(n / fps, 1)
         info["largeur"] = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or None
         info["hauteur"] = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or None
-        if n > 2:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * 0.3))
-        ok, frame = cap.read()
+        images = []
+        for x in (0.2, 0.5, 0.8) if n > 10 else (0,):
+            if n > 10:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * x))
+            ok, frame = cap.read()
+            if ok:
+                im = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                im.thumbnail((TAILLE_TRAVAIL, TAILLE_TRAVAIL))
+                images.append(im)
         cap.release()
-        if ok:
-            img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            img.thumbnail((1280, 1280))
-            return img
+        if len(images) == 3:
+            info["vhash"] = "".join(dhash(im) for im in images)
+        if images:
+            return images[len(images) // 2]
     except Exception:
         pass
     return None
 
 
 # ----------------------------------------------------------------- général
-def analyser(p: Path):
-    """Renvoie (info, image réduite ou None). info contient au minimum type, taille, mtime, date."""
+def analyser(p: Path, export=None):
+    """Renvoie (info, image réduite ou None). info contient au minimum type, taille, mtime, date.
+    export : date/lieu trouvés dans un export Google Photos / Facebook (utilisés si le fichier n'en a pas)."""
     st = p.stat()
     t = type_de(p)
-    info = {"type": t, "taille": st.st_size, "mtime": st.st_mtime, "nom": p.name}
+    info = {"type": t, "taille": st.st_size, "mtime": st.st_mtime, "nom": p.name,
+            "categorie": categorie(p), "analyse_v": ANALYSE_V}
     img = None
     try:
         if t == "photo":
@@ -246,6 +383,11 @@ def analyser(p: Path):
             img = image_video(p, info)
     except Exception:
         img = None
+    if export:
+        if export.get("date") and info.get("date_src") not in ("exif", "video"):
+            info["date"], info["date_src"] = export["date"], "export"
+        if export.get("lat") is not None and info.get("lat") is None:
+            info["lat"], info["lon"] = export["lat"], export["lon"]
     if "date" not in info:
         d = date_du_nom(p.name)
         if d:
@@ -253,8 +395,12 @@ def analyser(p: Path):
         else:
             info["date"] = datetime.fromtimestamp(min(st.st_mtime, getattr(st, "st_birthtime", st.st_mtime)))
             info["date_src"] = "fichier"
-    if img is not None:
-        info["dhash"] = dhash(img) if t == "photo" else None
+    if img is not None and t == "photo":
+        info["dhash"] = dhash(img)
+        try:
+            info["nettete"], info["luminosite"] = qualite(img)
+        except Exception:
+            pass
     info["date"] = info["date"].isoformat(timespec="seconds")
     return info, img
 

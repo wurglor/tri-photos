@@ -70,14 +70,14 @@ jobs:
           curl -sSfL -o modeles/sface.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
 
       - name: Vérifier le code
-        run: python -c "import app.serveur, app.rassembler, app.visages; from app.config import VERSION; print('Version', VERSION)"
+        run: python -c "import app.serveur, app.rassembler, app.visages, app.exports; from app.config import VERSION; from app.lieux import Geocodeur; assert Geocodeur().lieu(48.85, 2.35)['ville'] == 'Paris'; print('Version', VERSION)"
 
       - name: Fabriquer (Windows)
         if: runner.os == 'Windows'
         run: |
           pyinstaller --noconfirm --clean --windowed --onefile \
             --name "Tri Photos" --icon assets/icone.png \
-            --add-data "app/ui:app/ui" --add-data "modeles:modeles" \
+            --add-data "app/ui:app/ui" --add-data "app/donnees:app/donnees" --add-data "modeles:modeles" \
             --collect-all pillow_heif --collect-all webview \
             lancer.py
           mkdir sortie
@@ -89,7 +89,7 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --onedir \
             --name "Tri Photos" --icon assets/icone.png \
             --osx-bundle-identifier fr.triphotos.app \
-            --add-data "app/ui:app/ui" --add-data "modeles:modeles" \
+            --add-data "app/ui:app/ui" --add-data "app/donnees:app/donnees" --add-data "modeles:modeles" \
             --collect-all pillow_heif --collect-all webview \
             lancer.py
           mkdir sortie
