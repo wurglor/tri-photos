@@ -41,7 +41,7 @@ jobs:
         include:
           - os: windows-latest
             nom: Windows
-          - os: macos-latest        # Mac récents (puces Apple M1, M2, M3…)
+          - os: macos-14            # Mac récents (puces Apple M1, M2, M3…) ; « macos-latest » est souvent saturé
             nom: Mac-Apple-Silicon
           - os: macos-15-intel      # Anciens Mac (processeur Intel)
             nom: Mac-Intel
