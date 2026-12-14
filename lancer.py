@@ -6,8 +6,12 @@ import threading
 import time
 import webbrowser
 
-from app import maj
-from app.serveur import JETON, Api, creer_serveur
+from app import gardien
+
+gardien.brancher_journal()  # appli sans console : les messages et erreurs vont dans le journal (rapport)
+
+from app import maj  # noqa: E402
+from app.serveur import JETON, Api, creer_serveur  # noqa: E402
 
 
 def theme_sombre():
@@ -27,6 +31,8 @@ def theme_sombre():
 
 
 def main():
+    o = gardien.ordinateur()
+    gardien.noter(f"Démarrage : Tri Photos {o['version']}, {o['systeme']}, {o['puce']}, {o['coeurs']} cœurs")
     maj.nettoyer_ancienne()  # efface l'ancienne version laissée par la dernière mise à jour
     api = Api()
     api.maj.verifier_en_fond()  # nouvelle version disponible ? (sans bloquer le démarrage)

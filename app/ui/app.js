@@ -20,6 +20,7 @@ const go = (o) => (o >= 1e9 ? (o / 1e9).toFixed(1).replace(".", ",") + " Go" : o
 const mini = (id) => `/mini/${id}?t=${T}`;
 const visage = (id) => `/visage/${id}?t=${T}`;
 function duree(s) { s = Math.round(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+function enClair(s) { s = Math.round(s || 0); return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${String(Math.round(s / 60) % 60).padStart(2, "0")}`; }
 function dateLongue(iso) {
   if (!iso) return "Date inconnue";
   const d = new Date(iso);
@@ -152,9 +153,10 @@ async function rafraichirEtat() {
     $("#nb-trier").textContent = S.resume.a_trier ? nb(S.resume.a_trier) : "";
     $("#nb-corbeille").textContent = S.resume.corbeille ? nb(S.resume.corbeille) : "";
     $("#nb-nettoyer").textContent = S.resume.nettoyer ? nb(S.resume.nettoyer) : "";
-    $("#pied").innerHTML = `Photothèque :<br>${e(S.etat.bibliotheque)}<br><button class="lien" id="ouvrir-biblio">Ouvrir le dossier</button><br>Version ${e(S.etat.version)}<br><button class="lien" id="chercher-maj">Rechercher une mise à jour</button>`;
+    $("#pied").innerHTML = `Photothèque :<br>${e(S.etat.bibliotheque)}<br><button class="lien" id="ouvrir-biblio">Ouvrir le dossier</button><br>Version ${e(S.etat.version)}<br><button class="lien" id="chercher-maj">Rechercher une mise à jour</button><br><button class="lien" id="pied-rapport">Copier le rapport</button>`;
     $("#ouvrir-biblio").onclick = () => api("ouvrir_bibliotheque");
     $("#chercher-maj").onclick = () => ouvrirMaj(true);
+    $("#pied-rapport").onclick = copierRapport;
   }
   majCarte();
   return S.etat;
@@ -186,8 +188,9 @@ async function ouvrirMaj(chercher = false) {
   const rassurer = `<div class="info-bleue">${icone("info", "var(--info-texte)", 18)}<span>Vos photos, votre photothèque, vos tris et les noms des personnes sont conservés : seule l'appli est remplacée.</span></div>`;
   if (!m.disponible) {
     const dev = m.version === "dev";
-    boite.innerHTML = `<h2 id="m-titre">${m.echec && !dev ? "Vérification impossible" : "Tri Photos est à jour"}</h2>
-      <p class="muted" style="margin:0;line-height:1.5">${m.echec ? e(m.echec) : `Vous avez la dernière version (${e(m.version)}).`}</p>
+    const prep = !m.echec && m.preparation;
+    boite.innerHTML = `<h2 id="m-titre">${m.echec && !dev ? "Vérification impossible" : prep ? `La version ${e(m.preparation)} arrive bientôt` : "Tri Photos est à jour"}</h2>
+      <p class="muted" style="margin:0;line-height:1.5">${m.echec ? e(m.echec) : prep ? `Elle est encore en préparation pour votre ordinateur. Réessayez un peu plus tard (en général moins d'une heure). Vous avez la version ${e(m.version)}.` : `Vous avez la dernière version (${e(m.version)}).`}</p>
       <div style="display:flex;justify-content:flex-end"><button class="btn principal" id="m-ok">OK</button></div>`;
     $("#m-ok").onclick = fermer;
     return;
@@ -256,21 +259,53 @@ function suivre() {
       fermerProgres();
       await rafraichirEtat();
       if (t.erreur) toast("Erreur : " + t.erreur);
-      else if (t.tache === "analyser") toast("Analyse terminée.");
+      else if (t.tache === "analyser") afficherBilanAnalyse(t.bilan);
       else if (t.tache === "ranger") afficherBilan(t.bilan);
       if (t.tache !== "compter") route();
       else majComptes(true);
     }
   }, 700);
 }
+// temps restant : arrondi pour ne pas changer à chaque instant
+function resteTexte(s) {
+  if (s == null) return "";
+  if (s < 60) return "Encore moins d'une minute";
+  let m = s < 600 ? Math.round(s / 60) : Math.round(s / 300) * 5;
+  if (m < 60) return `Encore environ ${m} min`;
+  m = Math.round(s / 600) * 10;
+  const h = Math.floor(m / 60), r = m % 60;
+  return `Encore environ ${h} h${r ? " " + String(r).padStart(2, "0") : ""}`;
+}
+// rapport de diagnostic : copié pour être collé dans un message (rien n'est envoyé automatiquement)
+async function copierRapport() {
+  const { texte } = await api("rapport");
+  try {
+    await navigator.clipboard.writeText(texte);
+    toast("Rapport copié : collez-le dans votre message (Ctrl+V ou ⌘V).");
+  } catch {
+    const v = document.createElement("div");
+    v.className = "voile"; v.id = "voile-rapport";
+    v.innerHTML = `<div class="boite large" role="dialog" aria-labelledby="r-titre"><h2 id="r-titre">Rapport</h2>
+      <p class="muted" style="margin:0">Sélectionnez tout le texte (Ctrl+A ou ⌘A), copiez-le, puis collez-le dans votre message.</p>
+      <textarea class="rapport" readonly>${e(texte)}</textarea>
+      <div style="display:flex;justify-content:flex-end"><button class="btn principal" id="r-ok">Fermer</button></div></div>`;
+    document.body.appendChild(v);
+    $("textarea.rapport", v).select();
+    $("#r-ok").onclick = () => v.remove();
+  }
+}
 function afficherProgres(t) {
   let v = $("#voile-progres");
   if (!v) {
     v = document.createElement("div");
     v.className = "voile"; v.id = "voile-progres";
-    v.innerHTML = `<div class="boite" role="dialog" aria-label="Progression"><h2 id="p-titre"></h2><div class="etapes" id="p-etapes"></div><div class="progres" id="p-barre"><div></div></div><div class="message" id="p-msg"></div><div style="display:flex;justify-content:space-between;align-items:center"><span class="muted" id="p-nb"></span><button class="btn petit" id="p-stop">Arrêter</button></div></div>`;
+    v.innerHTML = `<div class="boite" role="dialog" aria-label="Progression"><h2 id="p-titre"></h2><div class="etapes" id="p-etapes"></div><div class="progres" id="p-barre"><div></div></div><div class="message" id="p-msg"></div>
+      <div class="p-ligne"><span class="muted" id="p-nb"></span><span class="p-reste" id="p-reste"></span></div>
+      <div class="alerte-ambre" id="p-alerte" hidden></div><div id="p-conseils"></div>
+      <div class="p-ligne"><button class="lien discret" id="p-rapport">Un souci ? Copier le rapport</button><button class="btn petit" id="p-stop">Arrêter</button></div></div>`;
     document.body.appendChild(v);
     $("#p-stop").onclick = () => { api("arreter"); $("#p-stop").textContent = "Arrêt en cours…"; };
+    $("#p-rapport").onclick = copierRapport;
   }
   $("#p-titre").textContent = t.tache === "ranger" ? "Rangement en cours…" : "Analyse en cours…";
   const ph = (PHASES[t.tache] || [t.phase]).filter((p) => p === t.phase || !p.startsWith("Lecture des exports") || t.phase === p);
@@ -281,6 +316,15 @@ function afficherProgres(t) {
   barre.firstElementChild.style.width = t.total ? (100 * t.fait / t.total) + "%" : "";
   $("#p-msg").textContent = t.message || "";
   $("#p-nb").textContent = t.total ? `${nb(t.fait)} / ${nb(t.total)}` : "";
+  $("#p-reste").textContent = t.total ? resteTexte(t.reste) : "";
+  const al = $("#p-alerte");
+  al.hidden = !t.alerte;
+  if (t.alerte) al.innerHTML = `${icone("info", "var(--c-ambre)", 18)}<span>${e(t.alerte)}</span>`;
+  const cs = (t.conseils || []).join("|");
+  if ($("#p-conseils").dataset.c !== cs) {
+    $("#p-conseils").dataset.c = cs;
+    $("#p-conseils").innerHTML = (t.conseils || []).map((c) => `<div class="info-bleue">${icone("info", "var(--info-texte)", 18)}<span>${e(c)}</span></div>`).join("");
+  }
 }
 function fermerProgres() { $("#voile-progres")?.remove(); }
 
@@ -297,6 +341,36 @@ function afficherBilan(b) {
     <div style="display:flex;justify-content:flex-end"><button class="btn principal" id="b-ok">J'ai compris</button></div></div>`;
   document.body.appendChild(v);
   $("#b-ok").onclick = () => v.remove();
+}
+
+// bilan de l'analyse : tout s'est bien passé (simple message) ou il y a quelque chose à savoir
+function afficherBilanAnalyse(b) {
+  if (!b || !(b.bloques?.length || b.muets?.length || b.nuage || b.icloud)) return toast("Analyse terminée.");
+  const pl = (n, mot, s = "s") => `${nb(n)} ${mot}${n > 1 ? s : ""}`;
+  const blocs = [];
+  if (b.nuage) blocs.push(`<div class="bilan-point"><p><b>${pl(b.nuage, "photo")} ou vidéo${b.nuage > 1 ? "s" : ""} ${b.nuage > 1 ? "sont" : "est"} seulement dans le nuage</b> (${b.nuage_sources.map((x) => "« " + e(x) + " »").join(", ")}, par exemple OneDrive ou iCloud) : ${b.nuage > 1 ? "elles ne sont" : "elle n'est"} pas vraiment sur cet ordinateur. Pour ne pas tout télécharger (${go(b.nuage_octets)}), ${b.nuage > 1 ? "elles n'ont" : "elle n'a"} pas été analysée${b.nuage > 1 ? "s" : ""}.</p>
+    <div><button class="btn petit" id="ba-nuage">Les télécharger et les analyser aussi</button></div></div>`);
+  if (b.icloud) blocs.push(`<div class="bilan-point"><p><b>${pl(b.icloud, "fichier")} iCloud ${b.icloud > 1 ? "ne sont" : "n'est"} pas téléchargé${b.icloud > 1 ? "s" : ""}</b> sur ce Mac. Pour les inclure : dans le Finder, clic droit sur le dossier → « Télécharger maintenant », puis relancez l'analyse.</p></div>`);
+  if (b.muets?.length) blocs.push(`<div class="bilan-point"><p><b>${b.muets.map((x) => "« " + e(x) + " »").join(", ")} ne répondai${b.muets.length > 1 ? "ent" : "t"} plus</b> (disque débranché, réseau coupé ?). Ce qui a déjà été lu est gardé ; vérifiez le branchement puis relancez l'analyse : elle reprendra là où elle en était.</p></div>`);
+  if (b.bloques?.length) blocs.push(`<div class="bilan-point"><p><b>${pl(b.bloques.length, "fichier")} ${b.bloques.length > 1 ? "étaient" : "était"} trop long${b.bloques.length > 1 ? "s" : ""} à lire</b> et ${b.bloques.length > 1 ? "ont été laissés" : "a été laissé"} de côté pour ne pas bloquer l'analyse. ${b.bloques.length > 1 ? "Ils seront" : "Il sera"} quand même rangé${b.bloques.length > 1 ? "s" : ""} (sans aperçu) et réessayé${b.bloques.length > 1 ? "s" : ""} une fois à la prochaine analyse.</p>
+    <div class="liste-echecs neutre">${b.bloques.slice(0, 50).map((x) => `<div><b>${e(x.nom)}</b><span class="muted">${e(x.raison)}${x.secondes ? " (" + enClair(x.secondes) + ")" : ""} · ${e(x.source)}</span></div>`).join("")}</div></div>`);
+  const v = document.createElement("div");
+  v.className = "voile"; v.id = "voile-bilan";
+  v.innerHTML = `<div class="boite large" role="dialog" aria-labelledby="ba-titre">
+    <h2 id="ba-titre" style="font-size:20px">Analyse terminée</h2>
+    <div class="info-bleue">${icone("info", "var(--info-texte)", 18)}<span>Tri Photos a réglé ces soucis tout seul pour que l'analyse aille jusqu'au bout. Voici ce qu'il faut savoir :</span></div>
+    ${blocs.join("")}
+    <div class="p-ligne"><button class="lien discret" id="ba-rapport">Copier le rapport</button><button class="btn principal" id="ba-ok">J'ai compris</button></div></div>`;
+  document.body.appendChild(v);
+  $("#ba-ok").onclick = () => v.remove();
+  $("#ba-rapport").onclick = copierRapport;
+  $("#ba-nuage")?.addEventListener("click", async () => {
+    v.remove();
+    const reg = await api("reglages");
+    await api("analyser", { sources: reg.sources || cochees(), options: { ...S.options, nuage: true } });
+    afficherProgres({ tache: "analyser", phase: "" });
+    suivre();
+  });
 }
 
 // ------------------------------------------------------------------ navigation
@@ -350,7 +424,7 @@ async function vue_rassembler() {
   const r = S.resume || {};
   const analyse = r.n > 0;
   const aRanger = r.a_ranger || 0;
-  const bouton = aRanger ? `Rassembler ${nb(aRanger)} fichiers` : "Analyser";
+  const bouton = aRanger ? `Rassembler ${nb(aRanger)} fichier${aRanger > 1 ? "s" : ""}` : "Analyser";
   const ex = r.exemple;
   const opt = (cle, titre, desc) => `<label class="option"><input type="checkbox" data-opt="${cle}" ${S.options[cle] ? "checked" : ""}><span><b>${titre}</b><small>${desc}</small></span></label>`;
   vue.innerHTML = `

@@ -32,7 +32,8 @@ Vous pouvez aussi cliquer sur **« Rechercher une mise à jour »** en bas du me
 
 **Rien n'est perdu** : la photothèque, les tris, les noms des personnes et les réglages sont rangés en dehors de l'appli ; seule l'appli est remplacée.
 
-- **Mac** : la mise à jour automatique marche quand l'appli est dans le dossier *Applications* (sinon un bouton ouvre la page de téléchargement).
+- **Mac** : la mise à jour automatique marche quand l'appli est dans le dossier *Applications* (sinon un bouton ouvre la page de téléchargement). Sur un Mac à puce Apple qui utilise la version Intel, si la version Apple Silicon n'est pas encore prête, la version Intel est proposée.
+- Si une nouvelle version est encore en préparation pour votre ordinateur, l'appli le dit (« arrive bientôt »).
 - Si quelque chose se passe mal pendant la mise à jour, l'ancienne version est remise en place.
 
 ## 🖼️ Ce que fait l'appli
@@ -81,6 +82,16 @@ Photothèque/
 - Avant de commencer, l'appli **vérifie qu'il y a assez de place** sur le disque de la photothèque (avec 500 Mo de marge).
 - **Chaque copie est relue et comparée à l'original** avant que quoi que ce soit soit effacé. Si une copie est abîmée (clé USB défaillante, disque débranché…), l'original reste en place et le fichier apparaît dans le bilan de fin.
 
+### Quand ça bloque ou que c'est lent : l'appli se débrouille
+
+- **Un fichier qui ne se lit pas** (abîmé, sur un disque qui ne répond plus…) est laissé de côté au bout de 2 minutes : l'analyse continue. Il est quand même rangé (sans aperçu) et réessayé une fois à l'analyse suivante. Pendant l'attente, la fenêtre de progression dit lequel et combien de temps il reste avant de passer à la suite.
+- **Un disque ou un dossier réseau qui ne répond plus** est mis de côté pour cette fois ; ce qui a déjà été lu est gardé.
+- **Une copie qui n'avance plus** pendant le rangement est abandonnée : l'original reste à sa place, rien n'est perdu.
+- **Fichiers restés dans le nuage** (OneDrive « à la demande », iCloud « optimiser le stockage ») : ils ne sont pas téléchargés sans vous le demander. Le bilan les compte et propose « Les télécharger et les analyser aussi ».
+- **Temps restant** affiché pendant l'analyse et le rangement, et **pas de mise en veille** de l'ordinateur tant que l'appli travaille.
+- **Conseil** si un emplacement est beaucoup plus lent que les autres (disque réseau, vieille clé USB…).
+- **« Copier le rapport »** (en bas du menu, ou dans la fenêtre de progression) : un résumé à coller dans un message pour comprendre un problème à distance (ordinateur, durée de chaque étape, fichiers les plus lents, erreurs). Il ne contient pas vos photos ni les chemins complets de vos dossiers ; rien n'est envoyé tout seul.
+
 ### Exports Google Photos, Facebook, Instagram
 
 Dans ces exports, la date et le lieu de beaucoup de photos ne sont plus dans la photo mais dans des fichiers `.json` à côté. Ajoutez simplement le dossier de l'export dans « Rassembler » : l'appli lit ces `.json` et remet chaque photo à la bonne date et au bon endroit.
@@ -101,6 +112,8 @@ Le code est rangé par rôle :
 | `app/ui/` | **L'interface** (HTML, `style.css` pour les couleurs, `app.js` pour les écrans) |
 | `app/serveur.py` | Les fonctions que l'interface appelle (recherche, fiche, personnes…) |
 | `app/rassembler.py` | Le moteur : fouiller, doublons, rangement |
+| `app/gardien.py` | Surveille les longues tâches : fichiers bloqués, anti-veille, nuage, temps restant, journal |
+| `app/rapport.py` | Le rapport « Copier le rapport » |
 | `app/analyse.py` | Lecture des dates, GPS, vidéos, RAW, netteté, captures d'écran |
 | `app/exports.py` | Dates et lieux des exports Google Photos / Facebook / Instagram |
 | `app/visages.py` | Reconnaissance des visages |

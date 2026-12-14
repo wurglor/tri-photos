@@ -57,7 +57,9 @@ class Catalogue:
                          ("corbeille_date", "TEXT"),
                          # version 3 : qualité, catégorie, empreinte vidéo, compagnons (Live Photo, RAW)
                          ("nettete", "REAL"), ("luminosite", "REAL"), ("categorie", "TEXT"), ("vhash", "TEXT"),
-                         ("compagnon_de", "INTEGER"), ("analyse_v", "INTEGER")):
+                         ("compagnon_de", "INTEGER"), ("analyse_v", "INTEGER"),
+                         # fichier qu'on n'a pas pu lire (« trop long à lire », « illisible ») et nombre d'essais
+                         ("probleme", "TEXT"), ("essais", "INTEGER")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE medias ADD COLUMN {col} {typ}")
         # index ajoutés pour aller plus vite (doublons, rafales, Live Photos / RAW)
@@ -124,10 +126,10 @@ class Catalogue:
                     [*champs.values(), mid])
 
     def connus(self):
-        """origine -> (taille, mtime, version d'analyse) de tout ce qui est déjà au catalogue."""
+        """origine -> (taille, mtime, version d'analyse, problème, essais) de tout ce qui est déjà au catalogue."""
         with self.lock:
-            return {r[0]: (r[1], r[2] or 0, r[3] or 0)
-                    for r in self.db.execute("SELECT origine, taille, mtime, analyse_v FROM medias")}
+            return {r[0]: (r[1], r[2] or 0, r[3] or 0, r[4], r[5] or 0)
+                    for r in self.db.execute("SELECT origine, taille, mtime, analyse_v, probleme, essais FROM medias")}
 
     def enregistrer_analyse(self, info, mini, visages):
         """Enregistre un fichier analysé, sa miniature et ses visages, sans valider tout de suite
@@ -149,6 +151,17 @@ class Catalogue:
                                     (mid, x, y, w, h, score, emb.tobytes()))
                 self.visage_img(c.lastrowid).write_bytes(jpg)
             return mid
+
+    def enregistrer_probleme(self, info):
+        """Un fichier qu'on n'a pas pu lire : noté quand même (il sera rangé, sans aperçu). S'il était déjà
+        connu, il garde ses informations ; on compte seulement un essai de plus."""
+        cles = list(info)
+        sql = (f"INSERT INTO medias ({','.join(cles)}, essais) VALUES ({','.join('?' * len(cles))}, 1) "
+               "ON CONFLICT(origine) DO UPDATE SET probleme=excluded.probleme, essais=IFNULL(essais, 0) + 1, "
+               "taille=excluded.taille, mtime=excluded.mtime, analyse_v=excluded.analyse_v")
+        with self.lock:
+            self.db.execute(sql, [info[k] for k in cles])
+            self._apres_ecriture()
 
     def valider(self):
         with self.lock:

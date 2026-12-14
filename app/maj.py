@@ -148,9 +148,14 @@ class MiseAJour:
             print("Mise à jour : vérification impossible :", e)
             return self.etat
         tag = rel.get("tag_name", "")
-        nom = fichier_attendu()
-        asset = next((a for a in rel.get("assets", []) if a.get("name") == nom), None)
-        dispo = num(tag) > num(VERSION) and asset is not None and asset.get("state", "uploaded") == "uploaded"
+        prets = {a.get("name"): a for a in rel.get("assets", []) if a.get("state", "uploaded") == "uploaded"}
+        asset = prets.get(fichier_attendu())
+        if asset is None and sys.platform == "darwin" and platform.machine() != "arm64":
+            # appli Intel sur un Mac à puce Apple (Rosetta) : si la version Apple Silicon n'est pas encore
+            # fabriquée, la version Intel fonctionne aussi
+            asset = prets.get("Tri-Photos-Mac-Intel.zip")
+        plus_recente = num(tag) > num(VERSION)
+        dispo = plus_recente and asset is not None
         app = emplacement_appli()
         auto, raison = bool(app), ""
         if app and sys.platform == "darwin" and "AppTranslocation" in str(app):
@@ -158,7 +163,10 @@ class MiseAJour:
         elif app and not os.access(app.parent, os.W_OK):
             auto, raison = False, "Tri Photos est dans un dossier protégé : la mise à jour se fera par le navigateur."
         self.asset = asset if dispo else None
+        # nouvelle version publiée, mais le fichier pour cet ordinateur est encore en fabrication
+        preparation = tag.lstrip("v") if plus_recente and not dispo else None
         self.etat.update(verifie=True, echec="", disponible=dispo, nouvelle=tag.lstrip("v") if dispo else None,
+                         preparation=preparation,
                          nouveautes=_nouveautes(rel.get("body")) if dispo else "",
                          taille=asset.get("size", 0) if dispo else 0, automatique=auto, raison=raison,
                          page=(asset or {}).get("browser_download_url") or PAGE)

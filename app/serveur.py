@@ -18,6 +18,7 @@ from .catalogue import Catalogue
 from .config import MOIS, UI_DIR, VERSION, ecrire_reglages, lire_reglages
 from .maj import MiseAJour
 from . import corbeille
+from .gardien import genre_disque
 from .rassembler import Moteur
 
 JETON = secrets.token_urlsafe(16)
@@ -31,6 +32,15 @@ CORBEILLE_VISIBLE = "statut='corbeille' AND IFNULL(corbeille_statut,'') != 'comp
 
 def sans_accents(s):
     return "".join(c for c in unicodedata.normalize("NFD", s or "") if unicodedata.category(c) != "Mn").lower()
+
+
+def _existe_vite(chemin, delai=2):
+    """os.path.exists, mais sans attendre plus de `delai` secondes (lecteur réseau débranché)."""
+    r = []
+    t = threading.Thread(target=lambda: r.append(os.path.exists(chemin)), daemon=True)
+    t.start()
+    t.join(delai)
+    return bool(r and r[0])
 
 
 def ouvrir_systeme(chemin, montrer=False):
@@ -74,6 +84,7 @@ class Api:
         r = {"version": VERSION, "bibliotheque": str(self.cat.bibliotheque) if self.cat else None}
         if self.moteur:
             r["tache"] = dict(self.moteur.etat)
+            r["tache"]["reste"] = self.moteur.estimer()  # temps restant estimé (secondes) ou None
             r["comptes"] = dict(self.moteur.comptes)
         r["maj"] = {k: self.maj.etat[k] for k in ("disponible", "nouvelle", "en_cours")}
         r["vient_de_maj"] = self.vient_de_maj
@@ -133,10 +144,21 @@ class Api:
             if (h / sous).exists():
                 s.append({"nom": nom, "chemin": str(h / sous), "genre": genre})
         if sys.platform == "win32":
+            import ctypes
             import string
-            for l in string.ascii_uppercase[3:]:
-                if os.path.exists(f"{l}:\\"):
-                    s.append({"nom": f"Disque {l}:", "chemin": f"{l}:\\", "genre": "disque"})
+            # GetLogicalDrives ne touche pas aux disques : un lecteur réseau débranché ne fait pas attendre
+            try:
+                presents = ctypes.windll.kernel32.GetLogicalDrives()
+            except Exception:
+                presents = (1 << 26) - 1
+            for i, l in enumerate(string.ascii_uppercase):
+                if i < 3 or not presents >> i & 1:
+                    continue
+                g = genre_disque(f"{l}:\\")
+                if g in ("CD/DVD", None) or not _existe_vite(f"{l}:\\"):  # lecteur de carte vide, réseau coupé…
+                    continue
+                s.append({"nom": f"Disque réseau {l}:" if g == "réseau" else f"Disque {l}:", "chemin": f"{l}:\\",
+                          "genre": "disque"})
         elif sys.platform == "darwin":
             for v in Path("/Volumes").glob("*"):
                 if v.is_dir() and not v.is_symlink():
@@ -153,7 +175,8 @@ class Api:
         return {"ok": self.moteur.lancer("compter", self.moteur.compter, sources)}
 
     def analyser(self, sources, options):
-        ecrire_reglages({"sources": sources, "options": options})
+        # « nuage » (télécharger les fichiers restés en ligne) vaut pour cette fois seulement
+        ecrire_reglages({"sources": sources, "options": {k: v for k, v in options.items() if k != "nuage"}})
         return {"ok": self.moteur.lancer("analyser", self.moteur.analyser, sources, options)}
 
     def ranger(self, options):
@@ -163,6 +186,11 @@ class Api:
     def arreter(self):
         self.moteur.arret.set()
         return {"ok": True}
+
+    def rapport(self):
+        """Texte à copier et à envoyer pour comprendre un problème à distance."""
+        from .rapport import rapport
+        return {"texte": rapport(self)}
 
     def reglages(self):
         return lire_reglages()
@@ -710,7 +738,8 @@ def creer_serveur(api: Api):
             n = int(self.headers.get("Content-Length") or 0)
             args = json.loads(self.rfile.read(n) or b"{}") if n else {}
             try:
-                if api.cat is None and nom not in ("etat", "choisir_dossier", "definir_bibliotheque", "bibliotheque_proposee") \
+                if api.cat is None and nom not in ("etat", "choisir_dossier", "definir_bibliotheque", "bibliotheque_proposee",
+                                                   "rapport") \
                         and not nom.startswith("maj_"):
                     raise RuntimeError("Choisissez d'abord le dossier de la photothèque.")
                 res = fn(**args)

@@ -67,31 +67,65 @@ class Visages:
         return res
 
 
-def regrouper(cat):
-    """Range chaque visage sans personne dans la personne la plus proche, ou en crée une."""
-    personnes = []
+def regrouper(cat, etat=None, stop=None):
+    """Range chaque visage sans personne dans la personne la plus proche, ou en crée une.
+    Comparaison de chaque visage à toutes les personnes d'un coup (calcul matriciel) et écritures groupées :
+    quelques secondes même avec des dizaines de milliers de visages. etat["fait"/"total"] suit l'avancée."""
+    ids, centres, nbs = [], [], []
     for p in cat.q("SELECT id, centre, nb FROM personnes"):
         if p["centre"]:
-            personnes.append([p["id"], np.frombuffer(p["centre"], dtype=np.float32).copy(), p["nb"] or 1])
-    for v in cat.q("SELECT id, emb FROM visages WHERE personne_id IS NULL ORDER BY score DESC"):
-        e = np.frombuffer(v["emb"], dtype=np.float32)
-        meilleur, sim = None, -1
-        for p in personnes:
-            s = float(np.dot(p[1], e) / (np.linalg.norm(p[1]) or 1))
-            if s > sim:
-                meilleur, sim = p, s
-        if meilleur is not None and sim >= SEUIL_MEME_PERSONNE:
-            meilleur[1] = meilleur[1] * meilleur[2] + e
-            meilleur[2] += 1
-            meilleur[1] /= meilleur[2]
-            cat.ex("UPDATE visages SET personne_id=? WHERE id=?", (meilleur[0], v["id"]))
-        else:
-            pid = cat.ex("INSERT INTO personnes (couverture, centre, nb) VALUES (?, ?, 1)",
-                         (v["id"], e.tobytes()))
-            personnes.append([pid, e.copy(), 1])
-            cat.ex("UPDATE visages SET personne_id=? WHERE id=?", (pid, v["id"]))
-    for p in personnes:
-        cat.ex("UPDATE personnes SET centre=?, nb=? WHERE id=?", (p[1].astype(np.float32).tobytes(), p[2], p[0]))
-    # nombre de photos (gardées) par personne
-    cat.ex("""UPDATE personnes SET nb = (SELECT COUNT(DISTINCT v.media_id) FROM visages v
-              JOIN medias m ON m.id = v.media_id WHERE v.personne_id = personnes.id AND m.statut IN ('nouveau','garde'))""")
+            ids.append(p["id"])
+            centres.append(np.frombuffer(p["centre"], dtype=np.float32))
+            nbs.append(p["nb"] or 1)
+    a_ranger = cat.q("SELECT id, emb FROM visages WHERE personne_id IS NULL AND emb IS NOT NULL ORDER BY score DESC")
+    if etat is not None:
+        etat.update(fait=0, total=len(a_ranger))
+    if not a_ranger:
+        return
+    dim = len(a_ranger[0]["emb"]) // 4
+    cap = max(64, 2 * (len(ids) + 64))
+    C = np.zeros((cap, dim), dtype=np.float32)   # centres des personnes
+    N = np.ones(cap, dtype=np.float32)            # norme de chaque centre
+    if ids:
+        C[:len(ids)] = np.stack(centres)
+        N[:len(ids)] = np.linalg.norm(C[:len(ids)], axis=1)
+        N[N == 0] = 1
+    nbs = list(nbs)
+    k = len(ids)
+    attribution = []    # (personne (indice), visage)
+    with cat.lot():
+        for i, v in enumerate(a_ranger):
+            if stop and i % 500 == 0 and stop():
+                break
+            if etat is not None:
+                etat["fait"] = i + 1
+            e = np.frombuffer(v["emb"], dtype=np.float32)
+            if len(e) != dim:
+                continue
+            j = -1
+            if k:
+                sims = (C[:k] @ e) / N[:k]
+                j = int(np.argmax(sims))
+                if sims[j] < SEUIL_MEME_PERSONNE:
+                    j = -1
+            if j >= 0:
+                C[j] = (C[j] * nbs[j] + e) / (nbs[j] + 1)
+                N[j] = np.linalg.norm(C[j]) or 1
+                nbs[j] += 1
+            else:
+                if k == len(C):  # plus de place : on double
+                    C = np.vstack([C, np.zeros_like(C)])
+                    N = np.concatenate([N, np.ones_like(N)])
+                C[k], N[k] = e, np.linalg.norm(e) or 1
+                ids.append(cat.ex("INSERT INTO personnes (couverture, centre, nb) VALUES (?, ?, 1)",
+                                  (v["id"], e.tobytes())))
+                nbs.append(1)
+                j = k
+                k += 1
+            attribution.append((ids[j], v["id"]))
+        cat.exm("UPDATE visages SET personne_id=? WHERE id=?", attribution)
+        cat.exm("UPDATE personnes SET centre=?, nb=? WHERE id=?",
+                [(C[j].astype(np.float32).tobytes(), nbs[j], ids[j]) for j in range(k)])
+        # nombre de photos (gardées) par personne
+        cat.ex("""UPDATE personnes SET nb = (SELECT COUNT(DISTINCT v.media_id) FROM visages v
+                  JOIN medias m ON m.id = v.media_id WHERE v.personne_id = personnes.id AND m.statut IN ('nouveau','garde'))""")

@@ -6,6 +6,7 @@ import io
 import mmap
 import re
 import struct
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -405,9 +406,14 @@ def analyser(p: Path, export=None):
     return info, img
 
 
-def sha1(p: Path):
+def sha1(p: Path, suivi=None):
+    """Empreinte exacte du fichier. suivi["t"] est mis à jour à chaque bloc lu (pour `gardien.sous_garde`)."""
     h = hashlib.sha1()
     with open(p, "rb") as f:
         for bloc in iter(lambda: f.read(1 << 20), b""):
             h.update(bloc)
+            if suivi is not None:
+                suivi["t"] = time.monotonic()
+                if suivi.get("abandon"):
+                    raise OSError("lecture abandonnée")
     return h.hexdigest()

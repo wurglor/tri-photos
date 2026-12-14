@@ -1,0 +1,35 @@
+# Quand GitHub n'a pas de machine libre (souvent les Mac à puce Apple), la fabrication est annulée
+# au bout d'un moment. Ce petit robot la relance tout seul (3 essais de plus au maximum).
+# Une vraie erreur de fabrication (code cassé) n'est pas relancée.
+name: Relancer une fabrication annulée
+
+on:
+  workflow_run:
+    workflows: ["Fabriquer l'appli"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  relancer:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    steps:
+      - name: Relancer si une fabrication a seulement été annulée
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ESSAI: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          jobs=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN/attempts/$ESSAI/jobs" --jq '.jobs[] | "\(.conclusion) \(.name)"')
+          echo "$jobs"
+          if echo "$jobs" | grep -q '^failure '; then
+            echo "Une fabrication a vraiment échoué : pas de relance."
+            exit 0
+          fi
+          if echo "$jobs" | grep -q '^cancelled '; then
+            sleep 60
+            gh api -X POST "repos/${{ github.repository }}/actions/runs/$RUN/rerun-failed-jobs"
+            echo "Relancée."
+          fi
