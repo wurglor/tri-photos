@@ -284,6 +284,30 @@ class Api:
         return {"total": total, "puces": puces, "items": self._cartes(rows),
                 "filtres": {"personne": personne, "lieu": lieu, "annee": annee, "mois": mois, "type": type}}
 
+    def chronologie(self):
+        """Les mois de la photothèque, du plus récent au plus ancien, avec le nombre de photos et vidéos
+        et les lieux principaux (pour la frise des dates de la Photothèque). mois = None : date inconnue."""
+        c = self.cat
+        lieux = defaultdict(list)
+        for r in c.q("""SELECT substr(date,1,7) mois, lieu, COUNT(*) n FROM medias
+                        WHERE statut IN ('nouveau','garde') AND lieu IS NOT NULL AND lieu != ''
+                        GROUP BY 1, 2 ORDER BY 3 DESC"""):
+            if len(lieux[r["mois"]]) < 3:
+                lieux[r["mois"]].append(r["lieu"])
+        return [{"mois": r["mois"], "n": r["n"], "lieux": lieux.get(r["mois"], [])}
+                for r in c.q("""SELECT substr(date,1,7) mois, COUNT(*) n FROM medias
+                                WHERE statut IN ('nouveau','garde') GROUP BY 1
+                                ORDER BY mois IS NULL, mois DESC""")]
+
+    def photos_mois(self, mois=None):
+        """Toutes les photos et vidéos d'un mois (« 2024-08 »), des plus récentes aux plus anciennes."""
+        if mois:
+            rows = self.cat.q("""SELECT * FROM medias WHERE statut IN ('nouveau','garde') AND date >= ? AND date < ?
+                                 ORDER BY date DESC""", (mois, mois + "~"))
+        else:
+            rows = self.cat.q("SELECT * FROM medias WHERE statut IN ('nouveau','garde') AND date IS NULL ORDER BY nom")
+        return self._cartes(rows)
+
     def fiche(self, id):
         c = self.cat
         m = c.un("SELECT * FROM medias WHERE id=?", (id,))

@@ -357,3 +357,20 @@ select option { background: var(--carte); color: var(--texte); }
   ::-webkit-scrollbar-thumb { background: #39424F; border-radius: 6px; border: 3px solid var(--fond); }
   ::-webkit-scrollbar-track { background: transparent; }
 }
+
+/* ----- Photothèque : barre du temps (à droite) ----- */
+main.ptq-vue { padding-right: 112px; overflow-anchor: none; scrollbar-width: none; }
+main.ptq-vue::-webkit-scrollbar { display: none; }
+.mois-bloc { position: relative; }
+.mois-bloc .mois-titre { position: sticky; top: -28px; z-index: 3; background: var(--fond); padding: 10px 0 6px; margin: 4px 0 0; }
+.frise { position: fixed; right: 0; top: 18px; bottom: 18px; width: 96px; z-index: 5; cursor: pointer; touch-action: none; user-select: none; }
+.frise-rail { position: absolute; right: 16px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--bord); }
+.frise:hover .frise-rail, .frise.glisse .frise-rail { background: var(--texte-3); opacity: .5; }
+.frise-tic { position: absolute; right: 13px; width: 10px; height: 2px; border-radius: 1px; background: var(--texte-3); opacity: .6; }
+.frise-an { position: absolute; right: 31px; transform: translateY(-50%); font-size: 12px; font-weight: 600; color: var(--texte-3); white-space: nowrap; pointer-events: none; }
+.frise-curseur { position: absolute; right: 12px; width: 12px; height: 34px; margin-top: -17px; border-radius: 6px; background: var(--accent); box-shadow: 0 2px 8px var(--ombre); pointer-events: none; transition: top .08s linear; }
+.frise.glisse .frise-curseur { transition: none; }
+.frise-bulle, .frise-survol { position: absolute; right: 28px; transform: translateY(-50%); padding: 7px 14px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 700; font-size: 14px; white-space: nowrap; box-shadow: 0 6px 18px var(--ombre); pointer-events: none; transition: top .08s linear; }
+.frise.glisse .frise-bulle { transition: none; }
+.frise-survol { display: none; background: var(--carte); color: var(--texte); border: 1px solid var(--bord); font-weight: 600; font-size: 13px; padding: 5px 12px; z-index: 2; }
+.frise-bulle:empty { display: none; }

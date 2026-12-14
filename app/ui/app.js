@@ -103,7 +103,8 @@ function majSelection(conteneur = vue) {
   conteneur.querySelectorAll(".vig[data-id]").forEach((v) => v.classList.toggle("selectionnee", SEL.ids.has(+v.dataset.id)));
   // le rond d'un mois ou d'une journée devient bleu seulement quand toutes ses photos et vidéos sont cochées
   vue.querySelectorAll("[data-tout]").forEach((b) => {
-    const vigs = [...vue.querySelectorAll(`[data-groupe="${b.dataset.tout}"] .vig[data-id]`)];
+    const groupe = b.closest(`[data-groupe="${b.dataset.tout}"]`);
+    const vigs = SEL.ids.size && groupe ? [...groupe.querySelectorAll(".vig[data-id]")] : [];
     const complet = vigs.length > 0 && vigs.every((v) => SEL.ids.has(+v.dataset.id));
     b.classList.toggle("complet", complet);
     b.setAttribute("aria-pressed", complet);
@@ -134,7 +135,7 @@ function majSelection(conteneur = vue) {
   }
   $("#sel-n").textContent = `${nb(SEL.ids.size)} sélectionné${SEL.ids.size > 1 ? "s" : ""}`;
 }
-window.addEventListener("hashchange", () => { SEL.ids.clear(); $("#barre-selection")?.remove(); vue.classList.remove("en-selection"); });
+window.addEventListener("hashchange", () => { SEL.ids.clear(); $("#barre-selection")?.remove(); vue.classList.remove("en-selection", "ptq-vue"); });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && SEL.ids.size && !$("#voile-fiche") && !$("#voile-confirmer")) { SEL.ids.clear(); majSelection(); } });
 
 // ------------------------------------------------------------------ état global
@@ -434,33 +435,137 @@ async function compterSources() {
 
 // ------------------------------------------------------------------ Photothèque
 async function vue_phototheque() {
-  let page = 0, items = [];
-  vue.innerHTML = `<header class="entete"><div><h1>Photothèque</h1><p>${nb(S.resume.u)} photos et vidéos, des plus récentes aux plus anciennes. Cochez des photos (ou une journée entière) pour les mettre à la corbeille d'un coup.</p></div></header><div id="liste"></div><div style="text-align:center"><button class="btn" id="plus" hidden>Voir plus</button></div>`;
+  vue.innerHTML = `<header class="entete"><div><h1>Photothèque</h1><p>${nb(S.resume.u)} photos et vidéos, des plus récentes aux plus anciennes. Glissez la barre à droite pour voyager dans le temps. Cochez des photos (ou une journée entière) pour les mettre à la corbeille d'un coup.</p></div></header><div id="liste"></div>`;
   if (!S.resume.u) { $("#liste").innerHTML = `<div class="vide"><b>Votre photothèque est vide</b>Allez dans « Rassembler » pour retrouver vos photos.</div>`; return; }
+  vue.classList.add("ptq-vue");
+  const liste = $("#liste");
   const jour = (iso) => { const d = new Date(iso); const j = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }); return j.charAt(0).toUpperCase() + j.slice(1); };
-  async function charger(reset) {
-    if (reset) { page = 0; items = []; }
-    const r = await api("photos", { page, par_page: 240 });
-    items = items.concat(r.items);
-    const mois = {};
-    items.forEach((m) => { const k = (m.date || "").slice(0, 7); ((mois[k] = mois[k] || {})[(m.date || "").slice(0, 10)] ||= []).push(m); });
-    $("#liste").innerHTML = Object.entries(mois).map(([k, jours]) => {
-      const [a, mo] = k.split("-");
-      const tous = Object.values(jours).flat();
-      const lieux = [...new Set(tous.map((m) => m.lieu).filter(Boolean))].slice(0, 3).join(" · ");
-      return `<section data-groupe="${k}"><h2 class="mois-titre"><button class="tout" data-tout="${k}" aria-label="Sélectionner le mois">${icone("ok", "#fff", 12)}</button>${MOIS[+mo - 1] || ""} ${a} <span>· ${tous.length}${lieux ? " · " + e(lieux) : ""}</span></h2>
-        <div class="jours">${Object.entries(jours).map(([d, g]) => {
-          const l = [...new Set(g.map((m) => m.lieu).filter(Boolean))].slice(0, 2).join(" · ");
-          return `<div data-groupe="${d}" class="jour"><h3 class="jour-titre"><button class="tout" data-tout="${d}" aria-label="Sélectionner la journée">${icone("ok", "#fff", 11)}</button>${jour(d)}${l ? ` <span>· ${e(l)}</span>` : ""}</h3>
-            <div class="grille-photos">${g.map((m) => vignette(m, "", { coche: true })).join("")}</div></div>`;
-        }).join("")}</div></section>`;
+  const nomMois = (k) => { if (!k) return "Date inconnue"; const [a, mo] = k.split("-"); return `${MOIS[+mo - 1]} ${a}`; };
+  const cle = (k) => k || "inconnue";
+  let mois = [], total = 0, obs = null;
+
+  // 1. tous les mois de la photothèque, chacun avec une place réservée ; les photos sont chargées quand on s'en approche
+  async function construire() {
+    mois = await api("chronologie");
+    total = mois.reduce((a, m) => a + m.n, 0) || 1;
+    let cumul = 0;
+    mois.forEach((m) => { m.debut = cumul; cumul += m.n; });
+    const parLigne = Math.max(1, Math.floor((liste.clientWidth + 8) / 158));
+    liste.innerHTML = mois.map((m) => {
+      const k = cle(m.mois);
+      const estime = 50 + Math.ceil(m.n / parLigne) * 188;
+      return `<section data-groupe="${k}" data-mois="${k}" class="mois-bloc" style="min-height:${estime}px">
+        <h2 class="mois-titre"><button class="tout" data-tout="${k}" aria-label="Sélectionner le mois">${icone("ok", "#fff", 12)}</button>${nomMois(m.mois)} <span>· ${nb(m.n)}${m.lieux.length ? " · " + e(m.lieux.join(" · ")) : ""}</span></h2>
+        <div class="jours"></div></section>`;
     }).join("");
-    $("#plus").hidden = items.length >= r.total;
-    majSelection($("#liste"));
+    obs?.disconnect();
+    obs = new IntersectionObserver((entrees) => entrees.forEach((en) => { if (en.isIntersecting) chargerMois(en.target); }), { root: vue, rootMargin: "900px 0px" });
+    liste.querySelectorAll(".mois-bloc").forEach((s) => obs.observe(s));
+    dessinerFrise();
   }
-  selection($("#liste"), () => charger(true));
-  $("#plus").onclick = () => { page++; charger(); };
-  await charger();
+
+  async function chargerMois(sec) {
+    if (sec.dataset.charge) return;
+    sec.dataset.charge = "1";
+    obs.unobserve(sec);
+    const k = sec.dataset.mois;
+    const items = await api("photos_mois", { mois: k === "inconnue" ? null : k });
+    const jours = {};
+    items.forEach((m) => ((jours[(m.date || "").slice(0, 10) || "sans-date"] ||= []).push(m)));
+    // la section au-dessus de l'écran change de taille : on garde la même photo à l'écran
+    const avant = sec.offsetHeight, auDessus = sec.getBoundingClientRect().bottom <= vue.getBoundingClientRect().top + 1;
+    sec.style.minHeight = "";
+    $(".jours", sec).innerHTML = Object.entries(jours).map(([d, g]) => {
+      const l = [...new Set(g.map((m) => m.lieu).filter(Boolean))].slice(0, 2).join(" · ");
+      const gk = d === "sans-date" ? `${k}-sans-date` : d;
+      return `<div data-groupe="${gk}" class="jour"><h3 class="jour-titre"><button class="tout" data-tout="${gk}" aria-label="Sélectionner la journée">${icone("ok", "#fff", 11)}</button>${d === "sans-date" ? "Sans date" : jour(d)}${l ? ` <span>· ${e(l)}</span>` : ""}</h3>
+        <div class="grille-photos">${g.map((m) => vignette(m, "", { coche: true })).join("")}</div></div>`;
+    }).join("");
+    if (auDessus) vue.scrollTop += sec.offsetHeight - avant;
+    majSelection(liste);
+  }
+
+  // 2. la frise : une barre où chaque mois prend une place proportionnelle à son nombre de photos
+  const frise = document.createElement("div");
+  frise.className = "frise"; frise.setAttribute("aria-label", "Voyager dans le temps");
+  frise.innerHTML = `<div class="frise-rail"></div><div class="frise-annees"></div><div class="frise-curseur"></div><div class="frise-bulle"></div><div class="frise-survol"></div>`;
+  vue.appendChild(frise);
+  const rail = () => frise.getBoundingClientRect();
+  const aFraction = (f) => { // fraction (0 = plus récent, 1 = plus ancien) -> mois et position dans le mois
+    const x = Math.min(Math.max(f, 0), 0.99999) * total;
+    const i = Math.max(0, mois.findIndex((m) => x < m.debut + m.n));
+    return { i, t: (x - mois[i].debut) / mois[i].n };
+  };
+  function dessinerFrise() {
+    const h = rail().height;
+    let dernier = -99, html = "";
+    mois.forEach((m, i) => {
+      const an = m.mois ? m.mois.slice(0, 4) : "?";
+      if (i && (mois[i - 1].mois || "").slice(0, 4) === an && m.mois) return;
+      const y = (m.debut / total) * h;
+      html += `<div class="frise-tic" style="top:${y}px"></div>`;
+      if (y - dernier >= 20 && y < h - 8) { html += `<div class="frise-an" style="top:${y}px">${m.mois ? an : "Sans date"}</div>`; dernier = y; }
+    });
+    $(".frise-annees", frise).innerHTML = html;
+    suivre();
+  }
+  // où en est-on ? (d'après ce qui est affiché en haut de l'écran)
+  let glisse = false;
+  function positionActuelle() {
+    const secs = liste.querySelectorAll(".mois-bloc");
+    if (!secs.length) return { f: 0, i: 0 };
+    if (vue.scrollTop + vue.clientHeight >= vue.scrollHeight - 2) return { f: 1, i: mois.length - 1 };
+    const ligne = vue.getBoundingClientRect().top + 90;
+    for (let i = 0; i < secs.length; i++) {
+      const r = secs[i].getBoundingClientRect();
+      if (r.bottom > ligne) {
+        const t = Math.min(1, Math.max(0, (ligne - r.top) / r.height));
+        return { f: (mois[i].debut + t * mois[i].n) / total, i };
+      }
+    }
+    return { f: 1, i: mois.length - 1 };
+  }
+  function placer(f, i) {
+    const h = rail().height;
+    $(".frise-curseur", frise).style.top = `${f * h}px`;
+    const b = $(".frise-bulle", frise);
+    b.style.top = `${f * h}px`;
+    b.textContent = nomMois(mois[i]?.mois);
+    const s = $(".frise-survol", frise);
+    if (Math.abs(parseFloat(s.style.top || -99) - f * h) < 34) s.style.display = "none";
+  }
+  function suivre() { if (!glisse && mois.length) { const p = positionActuelle(); placer(p.f, p.i); } }
+  function aller(f) {
+    const { i, t } = aFraction(f);
+    const sec = liste.querySelectorAll(".mois-bloc")[i];
+    if (!sec) return;
+    vue.scrollTop += sec.getBoundingClientRect().top - vue.getBoundingClientRect().top + t * sec.offsetHeight - 40;
+    placer(f, i);
+  }
+  // écouteurs posés sur la fenêtre et sur <main> : retirés dès qu'on quitte la photothèque
+  const fin = new AbortController();
+  const encore = () => { if (frise.isConnected) return true; fin.abort(); obs?.disconnect(); return false; };
+  let rafScroll = 0;
+  vue.addEventListener("scroll", () => { if (encore() && !rafScroll) rafScroll = requestAnimationFrame(() => { rafScroll = 0; suivre(); }); }, { signal: fin.signal });
+  const fraction = (ev) => (ev.clientY - rail().top) / rail().height;
+  frise.addEventListener("pointerdown", (ev) => { ev.preventDefault(); glisse = true; frise.classList.add("glisse"); frise.setPointerCapture(ev.pointerId); aller(fraction(ev)); });
+  frise.addEventListener("pointermove", (ev) => {
+    const f = Math.min(Math.max(fraction(ev), 0), 1);
+    const s = $(".frise-survol", frise);
+    if (glisse) { aller(f); s.style.display = "none"; return; }
+    // près du curseur bleu, la bulle bleue suffit
+    const pres = Math.abs(f * rail().height - parseFloat($(".frise-curseur", frise).style.top || 0)) < 34;
+    s.style.display = pres ? "none" : "block"; s.style.top = `${f * rail().height}px`; s.textContent = nomMois(mois[aFraction(f).i]?.mois);
+  });
+  frise.addEventListener("pointerleave", () => { $(".frise-survol", frise).style.display = "none"; });
+  const lacher = () => { glisse = false; frise.classList.remove("glisse"); suivre(); };
+  frise.addEventListener("pointerup", lacher);
+  frise.addEventListener("pointercancel", lacher);
+  window.addEventListener("resize", () => { if (encore()) dessinerFrise(); }, { signal: fin.signal });
+
+  // après « Corbeille » ou « Garder » : on reconstruit en restant au même endroit
+  selection(liste, async () => { const f = positionActuelle().f; await construire(); aller(f); });
+  await construire();
 }
 
 // ------------------------------------------------------------------ Rechercher
@@ -692,7 +797,7 @@ async function vue_trier() {
     <select id="t-filtre" aria-label="Quoi trier">
       <option value="">Tout (${nb(mois.reduce((a, m) => a + m.reste, 0))} à trier)</option>
       <option value="photo">Photos uniquement</option><option value="video">Vidéos uniquement</option>
-      ${mois.filter((m) => m.reste).map((m) => { const [a, mo] = m.mois.split("-"); return `<option value="${m.mois}">${MOIS[+mo - 1]} ${a} (${m.reste})</option>`; }).join("")}
+      ${mois.filter((m) => m.mois && m.reste).map((m) => { const [a, mo] = m.mois.split("-"); return `<option value="${m.mois}">${MOIS[+mo - 1]} ${a} (${m.reste})</option>`; }).join("")}
     </select>
     <div class="tri-progres"><div class="progres"><div id="t-barre"></div></div><span id="t-compte"></span></div>
     <a href="#corbeille" class="tri-corbeille" title="Voir la corbeille">${icone("corbeille", "currentColor", 15)}<span id="t-nbcorb">${nb(S.resume.corbeille)}</span></a>
