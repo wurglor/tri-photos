@@ -193,7 +193,7 @@ async function ouvrirMaj(chercher = false) {
     }
     const auto = m.automatique;
     boite.innerHTML = `<h2 id="m-titre">Nouvelle version : Tri Photos ${e(m.nouvelle)}</h2>
-      <p class="muted" style="margin:0">Vous avez la version ${e(m.version)}.</p>${notes}${rassurer}
+      <p class="muted" style="margin:0">Vous avez la version ${e(m.version)}.${auto ? " Pendant la mise à jour, l'appli se ferme puis se rouvre toute seule (environ une minute)." : ""}</p>${notes}${rassurer}
       ${m.erreur ? `<div class="maj-erreur">La mise à jour n'a pas abouti : ${e(m.erreur)}<br>Rien n'a changé, vous pouvez réessayer.</div>` : ""}
       ${!auto && m.raison ? `<p class="muted" style="margin:0;line-height:1.5">${e(m.raison)}</p>` : ""}
       <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
