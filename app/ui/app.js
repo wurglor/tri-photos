@@ -442,11 +442,14 @@ async function vue_phototheque() {
   const jour = (iso) => { const d = new Date(iso); const j = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }); return j.charAt(0).toUpperCase() + j.slice(1); };
   const nomMois = (k) => { if (!k) return "Date inconnue"; const [a, mo] = k.split("-"); return `${MOIS[+mo - 1]} ${a}`; };
   const cle = (k) => k || "inconnue";
-  let mois = [], obs = null;
+  let mois = [], total = 0, obs = null;
 
   // 1. tous les mois de la photothèque, chacun avec une place réservée ; les photos sont chargées quand on s'en approche
   async function construire() {
     mois = await api("chronologie");
+    total = mois.reduce((a, m) => a + m.n, 0) || 1;
+    let cumul = 0;
+    mois.forEach((m) => { m.debut = cumul; cumul += m.n; });
     const parLigne = Math.max(1, Math.floor((liste.clientWidth + 8) / 158));
     liste.innerHTML = mois.map((m) => {
       const k = cle(m.mois);
@@ -458,7 +461,6 @@ async function vue_phototheque() {
     obs?.disconnect();
     obs = new IntersectionObserver((entrees) => entrees.forEach((en) => { if (en.isIntersecting) chargerMois(en.target); }), { root: vue, rootMargin: "900px 0px" });
     liste.querySelectorAll(".mois-bloc").forEach((s) => obs.observe(s));
-    apercuI = -1;
     dessinerFrise();
   }
 
@@ -483,167 +485,113 @@ async function vue_phototheque() {
     majSelection(liste);
   }
 
-  // 2. la frise : un panneau à droite ; chaque année qui a des photos a la même hauteur, découpée en 12 mois,
-  //    et chaque mois a une barre dont la longueur dépend du nombre de photos
+  // 2. la frise : une règle faite de petits traits horizontaux ; chaque mois y prend une place proportionnelle
+  //    à son nombre de photos ; autour du bouton bleu, les traits s'allongent et font un petit arrondi
   const frise = document.createElement("div");
-  frise.className = "frise";
-  frise.innerHTML = `<div class="frise-piste" aria-label="Voyager dans le temps"><div class="frise-dessin"></div>
-    <div class="frise-vise"></div><div class="frise-curseur"><i></i></div><div class="frise-bulle"></div>
-    <div class="frise-apercu" hidden><div class="frise-photos"></div><b></b><span></span></div></div>`;
+  frise.className = "frise"; frise.setAttribute("aria-label", "Voyager dans le temps");
+  frise.innerHTML = `<div class="frise-traits"></div><div class="frise-annees"></div><div class="frise-curseur"></div><div class="frise-bulle"></div><div class="frise-survol"></div>`;
   vue.appendChild(frise);
-  const piste = $(".frise-piste", frise), apercu = $(".frise-apercu", frise), bulle = $(".frise-bulle", frise);
-  let cases = []; // pour chaque mois : sa tranche { y, h } dans la piste
-  const pluriel = (n, mot) => `${nb(n)} ${mot}${n > 1 ? "s" : ""}`;
-  const detail = (m) => [m.n - m.v ? pluriel(m.n - m.v, "photo") : "", m.v ? pluriel(m.v, "vidéo") : "", ...m.lieux.slice(0, 2)].filter(Boolean).join(" · ");
+  const rail = () => frise.getBoundingClientRect();
+  const PAS = 5, RAYON = 40, RAYON_SURVOL = 28; // un trait tous les 5 px ; l'arrondi s'étend sur ±40 px
+  let traits = [], touches = new Set(), yCurseur = -999, ySurvol = -999;
+  const aFraction = (f) => { // fraction (0 = plus récent, 1 = plus ancien) -> mois et position dans le mois
+    const x = Math.min(Math.max(f, 0), 0.99999) * total;
+    const i = Math.max(0, mois.findIndex((m) => x < m.debut + m.n));
+    return { i, t: (x - mois[i].debut) / mois[i].n };
+  };
   function dessinerFrise() {
-    const annees = [...new Set(mois.filter((m) => m.mois).map((m) => m.mois.slice(0, 4)))];
-    const inconnue = mois.findIndex((m) => !m.mois);
-    const ECART = 10, H_INC = inconnue >= 0 ? 20 : 0;
-    const dispo = window.innerHeight - 28 - 28 - H_INC - ECART * Math.max(0, annees.length - 1 + (inconnue >= 0 ? 1 : 0));
-    const hMois = Math.min(15, dispo / Math.max(1, annees.length) / 12), hAn = hMois * 12;
-    const lettres = hMois >= 12;
-    const ici = new Map(mois.map((m, i) => [m.mois, i]));
-    const max = Math.max(1, ...mois.map((m) => m.n));
-    const larg = (n) => 4 + 42 * Math.sqrt(n / max);
-    const barre = (i, top, h, an) => `<div class="frise-barre" data-i="${i}" data-an="${an}" style="top:${top}px;height:${h}px;width:${larg(mois[i].n)}px"></div>`;
-    cases = new Array(mois.length);
-    let html = "", y = 0;
-    annees.forEach((an, a) => {
-      if (a) html += `<div class="frise-sep" style="top:${y - ECART / 2}px"></div>`;
-      html += `<div class="frise-an" data-an="${an}" style="top:${y}px">${an}</div>`;
-      for (let mo = 11; mo >= 0; mo--) {
-        const top = y + (11 - mo) * hMois, i = ici.get(`${an}-${String(mo + 1).padStart(2, "0")}`);
-        if (lettres) html += `<div class="frise-lettre" style="top:${top}px;height:${hMois}px;line-height:${hMois}px">${"JFMAMJJASOND"[mo]}</div>`;
-        if (i === undefined) continue;
-        cases[i] = { y: top, h: hMois };
-        html += barre(i, top + 0.3, Math.max(1.5, hMois - (hMois > 6 ? 2 : 0.6)), an);
-      }
-      y += hAn + ECART;
+    const h = rail().height;
+    const debuts = new Set();
+    let dernier = -99, html = "";
+    mois.forEach((m, i) => {
+      const an = m.mois ? m.mois.slice(0, 4) : "?";
+      if (i && (mois[i - 1].mois || "").slice(0, 4) === an && m.mois) return;
+      const y = (m.debut / total) * h;
+      debuts.add(Math.round(y / PAS));
+      if (y - dernier >= 20 && y < h - 8) { html += `<div class="frise-an" data-y="${y}" style="top:${y}px">${m.mois ? an : "Sans date"}</div>`; dernier = y; }
     });
-    if (inconnue >= 0) {
-      cases[inconnue] = { y, h: H_INC };
-      html += `<div class="frise-sep" style="top:${y - ECART / 2}px"></div><div class="frise-an" data-an="?" style="top:${y + 4}px" title="Date inconnue">?</div>` + barre(inconnue, y + 7, 6, "?");
-      y += H_INC;
-    }
-    $(".frise-dessin", frise).innerHTML = html;
-    piste.style.height = `${Math.max(40, y - (inconnue >= 0 ? 0 : ECART))}px`;
-    actif = { i: -1 };
+    $(".frise-annees", frise).innerHTML = html;
+    const n = Math.floor(h / PAS) + 1;
+    $(".frise-traits", frise).innerHTML = Array.from({ length: n }, (_, k) => `<i${debuts.has(k) ? ' class="an"' : ""} style="top:${k * PAS}px"></i>`).join("");
+    traits = [...frise.querySelectorAll(".frise-traits i")];
+    touches = new Set();
     suivre();
   }
-  // où en est-on ? (d'après ce qui est affiché en haut de l'écran) : mois i, et t = 0 en haut du mois, 1 en bas
-  let glisse = false, actif = { i: -1 }, survole = false;
+  // l'arrondi : les traits près du bouton s'allongent en cloche (et un plus petit, gris, sous la souris)
+  const cloche = (d, r) => (d >= r ? 0 : (1 + Math.cos((Math.PI * d) / r)) / 2);
+  function arrondi() {
+    const nouveaux = new Set();
+    for (const [y, r] of [[yCurseur, RAYON], [ySurvol, RAYON_SURVOL]]) {
+      for (let k = Math.max(0, Math.floor((y - r) / PAS)); k <= Math.min(traits.length - 1, Math.ceil((y + r) / PAS)); k++) nouveaux.add(k);
+    }
+    nouveaux.forEach((k) => {
+      const c = cloche(Math.abs(k * PAS - yCurseur), RAYON), s = cloche(Math.abs(k * PAS - ySurvol), RAYON_SURVOL) * 0.55;
+      traits[k].style.setProperty("--g", Math.max(c, s).toFixed(3));
+      traits[k].style.setProperty("--c", c.toFixed(3));
+    });
+    touches.forEach((k) => { if (!nouveaux.has(k)) { traits[k].style.removeProperty("--g"); traits[k].style.removeProperty("--c"); } });
+    touches = nouveaux;
+    // les années trop près du bouton s'effacent : la bulle les remplace
+    frise.querySelectorAll(".frise-an").forEach((a) => a.classList.toggle("cache", Math.abs(+a.dataset.y - yCurseur) < 24));
+  }
+  // où en est-on ? (d'après ce qui est affiché en haut de l'écran)
+  let glisse = false;
   function positionActuelle() {
     const secs = liste.querySelectorAll(".mois-bloc");
-    if (!secs.length) return { i: -1, t: 0 };
-    if (vue.scrollTop + vue.clientHeight >= vue.scrollHeight - 2) return { i: mois.length - 1, t: 1 };
+    if (!secs.length) return { f: 0, i: 0 };
+    if (vue.scrollTop + vue.clientHeight >= vue.scrollHeight - 2) return { f: 1, i: mois.length - 1 };
     const ligne = vue.getBoundingClientRect().top + 90;
     for (let i = 0; i < secs.length; i++) {
       const r = secs[i].getBoundingClientRect();
-      if (r.bottom > ligne) return { i, t: Math.min(1, Math.max(0, (ligne - r.top) / r.height)) };
-    }
-    return { i: mois.length - 1, t: 1 };
-  }
-  const yDe = (i, t) => cases[i].y + t * cases[i].h;
-  function placer(i, t) {
-    if (!cases[i]) return;
-    const y = yDe(i, t);
-    $(".frise-curseur", frise).style.top = `${y}px`;
-    bulle.style.top = `${y}px`;
-    if (actif.i !== i) { // l'année et le mois en cours passent en bleu
-      const an = mois[i].mois ? mois[i].mois.slice(0, 4) : "?", avant = actif;
-      if (avant.an !== an) {
-        frise.querySelectorAll(".frise-an.actif, .frise-barre.annee").forEach((el) => el.classList.remove("actif", "annee"));
-        frise.querySelectorAll(`.frise-an[data-an="${an}"]`).forEach((el) => el.classList.add("actif"));
-        frise.querySelectorAll(`.frise-barre[data-an="${an}"]`).forEach((el) => el.classList.add("annee"));
+      if (r.bottom > ligne) {
+        const t = Math.min(1, Math.max(0, (ligne - r.top) / r.height));
+        return { f: (mois[i].debut + t * mois[i].n) / total, i };
       }
-      frise.querySelector(".frise-barre.actif")?.classList.remove("actif");
-      frise.querySelector(`.frise-barre[data-i="${i}"]`)?.classList.add("actif");
-      bulle.textContent = nomMois(mois[i].mois);
-      actif = { i, an };
     }
+    return { f: 1, i: mois.length - 1 };
   }
-  function suivre() { if (!glisse && mois.length) { const p = positionActuelle(); if (p.i >= 0) placer(p.i, p.t); } }
-  // un point de la piste -> le mois le plus proche (les mois vides mènent au mois rempli le plus proche)
-  function viser(y) {
-    let best = -1, dist = Infinity;
-    cases.forEach((c, i) => { const d = y < c.y ? c.y - y : y > c.y + c.h ? y - c.y - c.h : 0; if (d < dist) { dist = d; best = i; } });
-    if (best < 0) return null;
-    const c = cases[best];
-    return { i: best, t: dist ? (y < c.y ? 0 : 1) : Math.min(1, Math.max(0, (y - c.y) / c.h)) };
+  function placer(f, i) {
+    yCurseur = f * rail().height;
+    $(".frise-curseur", frise).style.top = `${yCurseur}px`;
+    const b = $(".frise-bulle", frise);
+    b.style.top = `${yCurseur}px`;
+    b.textContent = nomMois(mois[i]?.mois);
+    const s = $(".frise-survol", frise);
+    if (Math.abs(ySurvol - yCurseur) < 34) { s.style.display = "none"; }
+    arrondi();
   }
-  function aller({ i, t }) {
+  function suivre() { if (!glisse && mois.length) { const p = positionActuelle(); placer(p.f, p.i); } }
+  function aller(f) {
+    const { i, t } = aFraction(f);
     const sec = liste.querySelectorAll(".mois-bloc")[i];
     if (!sec) return;
-    const decalage = t > 0.02 ? 90 : 0; // début d'un mois : son titre tout en haut
-    vue.scrollTop += sec.getBoundingClientRect().top - vue.getBoundingClientRect().top + t * sec.offsetHeight - decalage;
-    placer(i, t);
-  }
-  // aperçu : 3 photos du mois, son nom, combien de photos et vidéos, les lieux
-  let apercuI = -1;
-  function montrerApercu(i, y) {
-    if (apercuI !== i) {
-      apercuI = i;
-      const m = mois[i];
-      $(".frise-photos", apercu).innerHTML = m.apercu.map((id) => `<img src="${mini(id)}" alt="">`).join("");
-      $(".frise-photos", apercu).hidden = !m.apercu.length;
-      $("b", apercu).textContent = nomMois(m.mois);
-      $("span", apercu).textContent = detail(m);
-      frise.querySelector(".frise-barre.vise")?.classList.remove("vise");
-      frise.querySelector(`.frise-barre[data-i="${i}"]`)?.classList.add("vise");
-    }
-    apercu.hidden = false;
-    bulle.classList.remove("visible");
-    const h = apercu.offsetHeight;
-    apercu.style.top = `${Math.min(Math.max(y - h / 2, -14), piste.offsetHeight - h + 14)}px`;
-  }
-  function cacherApercu() {
-    apercu.hidden = true; apercuI = -1;
-    frise.querySelector(".frise-barre.vise")?.classList.remove("vise");
-    $(".frise-vise", frise).style.display = "none";
+    vue.scrollTop += sec.getBoundingClientRect().top - vue.getBoundingClientRect().top + t * sec.offsetHeight - 40;
+    placer(f, i);
   }
   // écouteurs posés sur la fenêtre et sur <main> : retirés dès qu'on quitte la photothèque
   const fin = new AbortController();
   const encore = () => { if (frise.isConnected) return true; fin.abort(); obs?.disconnect(); return false; };
-  let rafScroll = 0, minuterie = 0;
-  vue.addEventListener("scroll", () => {
-    if (!encore()) return;
-    if (!rafScroll) rafScroll = requestAnimationFrame(() => { rafScroll = 0; suivre(); });
-    if (!glisse && !survole) { // pendant le défilement, une bulle rappelle le mois
-      bulle.classList.add("visible");
-      clearTimeout(minuterie); minuterie = setTimeout(() => bulle.classList.remove("visible"), 900);
-    }
-  }, { signal: fin.signal });
-  const hauteurPiste = () => piste.offsetHeight;
-  const yPointeur = (ev) => Math.min(Math.max(ev.clientY - piste.getBoundingClientRect().top, 0), hauteurPiste());
-  function pointer(ev) {
-    const y = yPointeur(ev), v = viser(y);
-    if (!v) return;
-    const vise = $(".frise-vise", frise);
-    vise.style.display = glisse ? "none" : "block"; vise.style.top = `${y}px`;
-    if (glisse) aller(v);
-    montrerApercu(v.i, glisse ? yDe(v.i, v.t) : y);
-  }
-  piste.addEventListener("pointerdown", (ev) => {
-    ev.preventDefault(); glisse = true; frise.classList.add("glisse"); piste.setPointerCapture(ev.pointerId); pointer(ev);
+  let rafScroll = 0;
+  vue.addEventListener("scroll", () => { if (encore() && !rafScroll) rafScroll = requestAnimationFrame(() => { rafScroll = 0; suivre(); }); }, { signal: fin.signal });
+  const fraction = (ev) => Math.min(Math.max((ev.clientY - rail().top) / rail().height, 0), 1);
+  frise.addEventListener("pointerdown", (ev) => { ev.preventDefault(); glisse = true; frise.classList.add("glisse"); frise.setPointerCapture(ev.pointerId); ySurvol = -999; $(".frise-survol", frise).style.display = "none"; aller(fraction(ev)); });
+  frise.addEventListener("pointermove", (ev) => {
+    const f = fraction(ev), s = $(".frise-survol", frise);
+    if (glisse) { s.style.display = "none"; aller(f); return; }
+    ySurvol = f * rail().height;
+    // près du bouton bleu, la bulle bleue suffit
+    const pres = Math.abs(ySurvol - yCurseur) < 34;
+    s.style.display = pres ? "none" : "block"; s.style.top = `${ySurvol}px`; s.textContent = nomMois(mois[aFraction(f).i]?.mois);
+    arrondi();
   });
-  piste.addEventListener("pointermove", (ev) => { survole = true; pointer(ev); });
-  piste.addEventListener("pointerleave", () => { survole = false; if (!glisse) cacherApercu(); });
-  const lacher = (ev) => {
-    glisse = false; frise.classList.remove("glisse"); suivre();
-    const r = piste.getBoundingClientRect();
-    if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) { survole = false; cacherApercu(); }
-  };
-  piste.addEventListener("pointerup", lacher);
-  piste.addEventListener("pointercancel", lacher);
+  frise.addEventListener("pointerleave", () => { if (glisse) return; $(".frise-survol", frise).style.display = "none"; ySurvol = -999; arrondi(); });
+  const lacher = () => { glisse = false; frise.classList.remove("glisse"); suivre(); };
+  frise.addEventListener("pointerup", lacher);
+  frise.addEventListener("pointercancel", lacher);
   window.addEventListener("resize", () => { if (encore()) dessinerFrise(); }, { signal: fin.signal });
 
   // après « Corbeille » ou « Garder » : on reconstruit en restant au même endroit
-  selection(liste, async () => {
-    const p = positionActuelle(), k = mois[p.i]?.mois;
-    await construire();
-    const i = mois.findIndex((m) => m.mois === k);
-    if (i >= 0) aller({ i, t: p.t }); else if (mois.length) aller({ i: Math.min(p.i, mois.length - 1), t: 0 });
-  });
+  selection(liste, async () => { const f = positionActuelle().f; await construire(); aller(f); });
   await construire();
 }
 

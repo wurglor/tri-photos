@@ -20,9 +20,9 @@
   --accent-texte: #1D4ED8;   /* texte bleu sur fond bleu clair */
   --accent-pale: #93C5FD;
   --accent-bord: #BFDBFE;
-  --frise-barre: #C9D8F2;      /* barres de la frise des dates */
-  --frise-annee: #7AA5F2;
-  --frise-actif: #1D4ED8;
+  --frise-trait: #CDD2DA;      /* petits traits de la barre du temps */
+  --frise-trait-survol: #B3BAC5;
+  --frise-trait-an: #8C95A3;
   --vert: #047857;
   --rouge: #B91C1C;
   --ambre: #B45309;
@@ -67,9 +67,9 @@
     --accent-texte: #93C5FD;
     --accent-pale: #1E3A8A;
     --accent-bord: rgba(96,165,250,.45);
-    --frise-barre: #2C3B53;
-    --frise-annee: #3567BD;
-    --frise-actif: #60A5FA;
+    --frise-trait: #333D4B;
+    --frise-trait-survol: #46515F;
+    --frise-trait-an: #6B7686;
     --vert: #34D399;
     --rouge: #F87171;
     --ambre: #FBBF24;
@@ -364,36 +364,25 @@ select option { background: var(--carte); color: var(--texte); }
   ::-webkit-scrollbar-track { background: transparent; }
 }
 
-/* ----- Photothèque : barre du temps (panneau à droite) ----- */
+/* ----- Photothèque : barre du temps (règle de petits traits, à droite) ----- */
 main.ptq-vue { padding-right: 150px; overflow-anchor: none; scrollbar-width: none; }
 main.ptq-vue::-webkit-scrollbar { display: none; }
 .mois-bloc { position: relative; }
 .mois-bloc .mois-titre { position: sticky; top: -28px; z-index: 3; background: var(--fond); padding: 10px 0 8px; margin: 4px 0 0; }
 .mois-bloc .mois-titre::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 12px; background: linear-gradient(var(--fond), transparent); pointer-events: none; }
-.frise { position: fixed; right: 14px; top: 14px; width: 112px; padding: 14px 10px 14px 6px; z-index: 5; user-select: none;
-  background: var(--carte); border: 1px solid var(--bord); border-radius: 16px; box-shadow: 0 6px 24px -12px var(--ombre); }
-.frise-piste { position: relative; cursor: pointer; touch-action: none; }
-.frise-an { position: absolute; left: 0; width: 38px; text-align: right; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--texte-3);
-  line-height: 18px; margin-top: -2px; border-radius: 6px; padding-right: 4px; pointer-events: none; transition: color .15s, background .15s; }
-.frise-an.actif { color: var(--accent-texte); background: var(--accent-clair); font-weight: 700; }
-.frise-lettre { position: absolute; left: 42px; width: 9px; text-align: center; font-size: 8.5px; font-weight: 600; color: var(--texte-3); opacity: .55; pointer-events: none; }
-.frise-sep { position: absolute; left: 6px; right: 0; height: 1px; background: var(--bord-leger); }
-.frise-barre { position: absolute; left: 54px; border-radius: 0 3px 3px 0; background: var(--frise-barre); transition: background .15s; }
-.frise-barre.annee { background: var(--frise-annee); }
-.frise-barre.actif { background: var(--frise-actif); }
-.frise-barre.vise { background: var(--frise-actif); box-shadow: 0 0 0 1px var(--carte); }
-.frise-curseur { position: absolute; left: 48px; right: -6px; height: 2px; margin-top: -1px; background: var(--accent); border-radius: 1px; pointer-events: none; transition: top .1s linear; }
-.frise-curseur i { position: absolute; left: 2px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid var(--carte); box-sizing: border-box; }
-.frise.glisse .frise-curseur { transition: none; }
-.frise-vise { display: none; position: absolute; left: 48px; right: -6px; border-top: 1px dashed var(--texte-3); pointer-events: none; }
-.frise-bulle { position: absolute; right: calc(100% + 26px); transform: translateY(-50%); padding: 7px 14px; border-radius: 999px; background: var(--accent); color: #fff;
-  font-weight: 700; font-size: 14px; white-space: nowrap; box-shadow: 0 8px 20px -6px var(--ombre); pointer-events: none; opacity: 0; transition: opacity .25s, top .1s linear; }
-.frise-bulle.visible { opacity: 1; transition: opacity .1s, top .1s linear; }
-.frise-apercu { position: absolute; right: calc(100% + 26px); width: 232px; padding: 10px; border-radius: 14px; background: var(--carte); border: 1px solid var(--bord);
-  box-shadow: 0 12px 32px -10px var(--ombre); pointer-events: none; }
-.frise-photos { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; margin-bottom: 9px; }
-.frise-photos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; display: block; background: var(--survol); }
-.frise-photos img:first-child:nth-last-child(2), .frise-photos img:first-child:nth-last-child(2) ~ img { aspect-ratio: 1.4; }
-.frise-photos img:first-child:last-child { aspect-ratio: 2; }
-.frise-apercu b { display: block; font-size: 15px; color: var(--texte); }
-.frise-apercu span { display: block; font-size: 12px; color: var(--texte-3); margin-top: 2px; line-height: 1.4; }
+.frise { position: fixed; right: 0; top: 20px; bottom: 20px; width: 110px; z-index: 5; cursor: pointer; touch-action: none; user-select: none; }
+/* chaque trait : --g = longueur de l'arrondi (0 à 1), --c = part de bleu */
+.frise-traits { position: absolute; right: 20px; top: 0; bottom: 0; width: 40px; pointer-events: none; }
+.frise-traits i { position: absolute; right: 0; height: 2px; margin-top: -1px; border-radius: 1px;
+  width: calc(9px + 20px * var(--g, 0)); background: var(--frise-trait);
+  background: color-mix(in srgb, var(--accent) calc(var(--c, 0) * 100%), var(--frise-trait)); }
+.frise-traits i.an { width: calc(15px + 14px * var(--g, 0)); background: var(--frise-trait-an);
+  background: color-mix(in srgb, var(--accent) calc(var(--c, 0) * 100%), var(--frise-trait-an)); }
+.frise:hover .frise-traits i:not(.an) { background: color-mix(in srgb, var(--accent) calc(var(--c, 0) * 100%), var(--frise-trait-survol)); }
+.frise-an { position: absolute; right: 42px; transform: translateY(-50%); font-size: 12px; font-weight: 600; color: var(--texte-3); white-space: nowrap; pointer-events: none;
+  font-variant-numeric: tabular-nums; transition: opacity .15s; }
+.frise-an.cache { opacity: 0; }
+.frise-curseur { position: absolute; right: 15px; width: 10px; height: 30px; margin-top: -15px; border-radius: 5px; background: var(--accent); box-shadow: 0 2px 8px var(--ombre); pointer-events: none; }
+.frise-bulle, .frise-survol { position: absolute; right: 58px; transform: translateY(-50%); padding: 7px 14px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 700; font-size: 14px; white-space: nowrap; box-shadow: 0 6px 18px var(--ombre); pointer-events: none; }
+.frise-survol { display: none; right: 46px; background: var(--carte); color: var(--texte); border: 1px solid var(--bord); font-weight: 600; font-size: 13px; padding: 5px 12px; z-index: 2; }
+.frise-bulle:empty { display: none; }

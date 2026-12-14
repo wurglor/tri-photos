@@ -294,16 +294,8 @@ class Api:
                         GROUP BY 1, 2 ORDER BY 3 DESC"""):
             if len(lieux[r["mois"]]) < 3:
                 lieux[r["mois"]].append(r["lieu"])
-        # 3 photos nettes par mois (pas de captures d'écran) pour l'aperçu au survol de la frise
-        apercu = defaultdict(list)
-        for r in c.q("""SELECT mois, id FROM (
-                          SELECT substr(date,1,7) mois, id, ROW_NUMBER() OVER (
-                            PARTITION BY substr(date,1,7) ORDER BY categorie IS NOT NULL, nettete IS NULL, nettete DESC, date DESC) rang
-                          FROM medias WHERE statut IN ('nouveau','garde') AND miniature=1 AND type='photo')
-                        WHERE rang <= 3"""):
-            apercu[r["mois"]].append(r["id"])
-        return [{"mois": r["mois"], "n": r["n"], "v": r["v"] or 0, "lieux": lieux.get(r["mois"], []), "apercu": apercu.get(r["mois"], [])}
-                for r in c.q("""SELECT substr(date,1,7) mois, COUNT(*) n, SUM(type='video') v FROM medias
+        return [{"mois": r["mois"], "n": r["n"], "lieux": lieux.get(r["mois"], [])}
+                for r in c.q("""SELECT substr(date,1,7) mois, COUNT(*) n FROM medias
                                 WHERE statut IN ('nouveau','garde') GROUP BY 1
                                 ORDER BY mois IS NULL, mois DESC""")]
 
