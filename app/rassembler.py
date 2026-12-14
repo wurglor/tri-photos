@@ -1,14 +1,18 @@
 """Le moteur : fouiller les emplacements, analyser, repérer les doublons,
 puis ranger tout dans la photothèque."""
 import csv
+import io
 import os
 import shutil
 import sys
 import threading
 import time
 from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
+
+from PIL import Image
 
 from . import analyse
 from .config import DOSSIERS_IGNORES, MOIS
@@ -17,6 +21,7 @@ from .lieux import Geocodeur
 SEUIL_REDUITE = 4    # distance dhash max pour « même photo, autre taille »
 SEUIL_RAFALE = 12    # distance dhash max pour « photos presque identiques »
 TAILLE_MIN_PHOTO = 320  # en dessous : icônes, stickers… ignorés
+NB_TRAVAILLEURS = max(2, min(8, os.cpu_count() or 4))  # fichiers analysés en même temps
 
 
 # ------------------------------------------------------------------ outils
@@ -140,37 +145,82 @@ class Moteur:
 
         self.phase("Lecture des dates, lieux et visages", len(trouves))
         avec_visages = options.get("visages", True)
+        a_faire = []
+        connus = cat.connus()
         for p, source in trouves:
-            if stop():
-                return
-            self.etat["fait"] += 1
-            self.etat["message"] = p.name
             try:
                 st = p.stat()
-                if cat.deja_vu(str(p), st.st_size, st.st_mtime):
-                    continue
-                info, img = analyse.analyser(p)
-            except Exception:
+            except OSError:
                 continue
+            c = connus.get(str(p))
+            if c and c[0] == st.st_size and abs(c[1] - st.st_mtime) < 2:
+                self.etat["fait"] += 1  # déjà analysé lors d'un passage précédent
+                continue
+            a_faire.append((p, source))
+        if avec_visages and a_faire:
+            self.visages()  # télécharge les modèles une seule fois, avant le travail en parallèle
+
+        # plusieurs fichiers analysés en même temps (un par cœur du processeur)
+        local = threading.local()
+
+        def travail(p):
+            info, img = analyse.analyser(p)
             if info["type"] == "photo" and img is not None and max(img.size) < TAILLE_MIN_PHOTO \
                     and max(info.get("largeur") or 0, info.get("hauteur") or 0) < TAILLE_MIN_PHOTO:
-                continue  # icône, sticker, image de site web…
-            info.update(origine=str(p), source=source, statut="nouveau", chemin=None, meilleur_id=None, raison=None)
-            mid = cat.inserer_media(info)
+                return None  # icône, sticker, image de site web…
+            mini, visages = None, []
             if img is not None:
-                vignette = img.copy()
-                vignette.thumbnail((480, 480))
-                vignette.save(cat.miniature(mid), "JPEG", quality=82)
-                cat.maj(mid, miniature=1)
+                v = img.copy()
+                v.thumbnail((480, 480), Image.BILINEAR)
+                b = io.BytesIO()
+                v.save(b, "JPEG", quality=82)
+                mini = b.getvalue()
                 if avec_visages and info["type"] == "photo":
-                    cat.ex("DELETE FROM visages WHERE media_id=?", (mid,))
+                    if not hasattr(local, "v"):
+                        from .visages import Visages
+                        local.v = Visages()
                     try:
-                        for (x, y, w, h), score, emb, vis in self.visages().trouver(img):
-                            vid = cat.ex("INSERT INTO visages (media_id,x,y,w,h,score,emb) VALUES (?,?,?,?,?,?,?)",
-                                         (mid, x, y, w, h, score, emb.tobytes()))
-                            vis.save(cat.visage_img(vid), "JPEG", quality=85)
+                        for boite, score, emb, vis in local.v.trouver(img):
+                            b = io.BytesIO()
+                            vis.save(b, "JPEG", quality=85)
+                            visages.append((boite, score, emb, b.getvalue()))
                     except Exception as e:
                         print("visages :", e, file=sys.stderr)
+            return info, mini, visages
+
+        n = NB_TRAVAILLEURS
+        with ThreadPoolExecutor(n) as pool:
+            en_vol = {}
+            suite = iter(a_faire)
+            dernier_valide = time.time()
+            while True:
+                while len(en_vol) < n * 3 and not stop():  # quelques fichiers d'avance, pas tous (mémoire)
+                    x = next(suite, None)
+                    if x is None:
+                        break
+                    en_vol[pool.submit(travail, x[0])] = x
+                if not en_vol:
+                    break
+                finis, _ = wait(en_vol, return_when=FIRST_COMPLETED)
+                for f in finis:
+                    p, source = en_vol.pop(f)
+                    self.etat["fait"] += 1
+                    self.etat["message"] = p.name
+                    try:
+                        r = f.result()
+                    except Exception:
+                        continue
+                    if r is None:
+                        continue
+                    info, mini, visages = r
+                    info.update(origine=str(p), source=source, statut="nouveau", chemin=None, meilleur_id=None, raison=None)
+                    cat.enregistrer_analyse(info, mini, visages)
+                if time.time() - dernier_valide > 2:
+                    cat.valider()
+                    dernier_valide = time.time()
+            cat.valider()
+        if stop():
+            return
 
         self.doublons(options, stop)
         if stop():

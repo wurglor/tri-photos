@@ -77,25 +77,38 @@ class Catalogue:
             self.db.executemany(sql, lignes)
             self.db.commit()
 
-    def inserer_media(self, d: dict):
-        cles = list(d)
-        sql = (f"INSERT INTO medias ({','.join(cles)}) VALUES ({','.join('?' * len(cles))}) "
-               f"ON CONFLICT(origine) DO UPDATE SET {','.join(f'{k}=excluded.{k}' for k in cles if k != 'origine')}")
-        with self.lock:
-            self.db.execute(sql, [d[k] for k in cles])
-            mid = self.db.execute("SELECT id FROM medias WHERE origine=?", (d["origine"],)).fetchone()[0]
-            self.db.commit()
-            return mid
-
     def maj(self, mid, **champs):
         if champs:
             self.ex(f"UPDATE medias SET {','.join(f'{k}=?' for k in champs)} WHERE id=?",
                     [*champs.values(), mid])
 
-    def deja_vu(self, origine, taille, mtime):
-        r = self.un("SELECT id FROM medias WHERE origine=? AND taille=? AND abs(mtime-?)<2",
-                    (origine, taille, mtime))
-        return r is not None
+    def connus(self):
+        """origine -> (taille, mtime) de tout ce qui est déjà au catalogue."""
+        with self.lock:
+            return {r[0]: (r[1], r[2] or 0) for r in self.db.execute("SELECT origine, taille, mtime FROM medias")}
+
+    def enregistrer_analyse(self, info, mini, visages):
+        """Enregistre un fichier analysé, sa miniature et ses visages, sans valider tout de suite
+        (on valide par lots avec valider() : beaucoup plus rapide)."""
+        cles = list(info)
+        sql = (f"INSERT INTO medias ({','.join(cles)}) VALUES ({','.join('?' * len(cles))}) "
+               f"ON CONFLICT(origine) DO UPDATE SET {','.join(f'{k}=excluded.{k}' for k in cles if k != 'origine')}")
+        with self.lock:
+            self.db.execute(sql, [info[k] for k in cles])
+            mid = self.db.execute("SELECT id FROM medias WHERE origine=?", (info["origine"],)).fetchone()[0]
+            if mini:
+                self.miniature(mid).write_bytes(mini)
+                self.db.execute("UPDATE medias SET miniature=1 WHERE id=?", (mid,))
+            self.db.execute("DELETE FROM visages WHERE media_id=?", (mid,))
+            for (x, y, w, h), score, emb, jpg in visages:
+                c = self.db.execute("INSERT INTO visages (media_id,x,y,w,h,score,emb) VALUES (?,?,?,?,?,?,?)",
+                                    (mid, x, y, w, h, score, emb.tobytes()))
+                self.visage_img(c.lastrowid).write_bytes(jpg)
+            return mid
+
+    def valider(self):
+        with self.lock:
+            self.db.commit()
 
     def miniature(self, mid):
         return self.miniatures / f"{mid}.jpg"

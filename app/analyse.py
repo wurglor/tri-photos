@@ -90,6 +90,9 @@ def dhash(img, taille=8):
     return f"{bits:016x}"
 
 
+TAILLE_TRAVAIL = 1280  # côté max de l'image utilisée pour miniature, doublons et visages
+
+
 def analyser_photo(p: Path, info: dict):
     """Complète info et renvoie l'image réduite (RGB, 1280 px max) ou None."""
     if p.suffix.lower() in RAW_EXT:
@@ -117,9 +120,17 @@ def analyser_photo(p: Path, info: dict):
             app = " ".join(str(exif.get(t, "")).strip("\x00 ") for t in (271, 272)).strip()
             if app:
                 info["appareil"] = app[:60]
-        img.draft("RGB", (1600, 1600))  # décodage JPEG accéléré
-        img = ImageOps.exif_transpose(img).convert("RGB")
-        img.thumbnail((1280, 1280))
+        # décodage JPEG directement en taille réduite (½, ¼ ou ⅛) : bien plus rapide
+        w, h = img.size
+        k = TAILLE_TRAVAIL / max(w, h, 1)
+        if k < 1:
+            img.draft("RGB", (max(1, int(w * k)), max(1, int(h * k))))
+        img.thumbnail((TAILLE_TRAVAIL, TAILLE_TRAVAIL), Image.BILINEAR, reducing_gap=2.0)
+        img.load()  # avant la fermeture du fichier (les petites images ne sont pas réduites)
+        if exif and exif.get(274, 1) not in (1, None):
+            img = ImageOps.exif_transpose(img)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
         return img
 
 
