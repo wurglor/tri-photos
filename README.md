@@ -40,7 +40,7 @@ Vous pouvez aussi cliquer sur **« Rechercher une mise à jour »** en bas du me
 | Écran | À quoi il sert |
 |---|---|
 | **Rassembler** | Cochez où chercher (Images, Téléchargements, Bureau, disques, clés USB…), cliquez **Analyser** : vous voyez le bilan (fichiers trouvés, doublons, place libérée) **sans que rien ne bouge**. Puis **Rassembler** range tout. |
-| **Photothèque** | Toutes vos photos et vidéos, jour par jour, avec les lieux. **Barre du temps à droite** : les années sont marquées, une bulle bleue indique le mois où vous êtes ; cliquez ou glissez dessus pour sauter directement à un moment (le survol montre le mois visé). Cochez des photos (ou une journée entière, Maj+clic pour une plage) pour les mettre à la corbeille ou les marquer « gardées » d'un coup. |
+| **Photothèque** | Toutes vos photos et vidéos, jour par jour, avec les lieux. **Barre du temps à droite** : chaque année avec une petite barre par mois (plus elle est longue, plus il y a de photos), l'année et le mois où vous êtes en bleu ; cliquez ou glissez dessus pour sauter directement à un moment. Au survol, un aperçu montre 3 photos du mois, leur nombre et les lieux. Cochez des photos (ou une journée entière, Maj+clic pour une plage) pour les mettre à la corbeille ou les marquer « gardées » d'un coup. |
 | **Rechercher** | Tapez « Léa à Marseille en 2024 », « vidéos de juillet », « Rome »… Chaque photo a sa **fiche** : quand, où, qui, où elle est rangée, d'où elle venait et quelles copies ont été retirées. |
 | **Personnes** | Les visages reconnus. Donnez-leur un nom (« Qui est-ce ? ») ; deux visages avec le même nom sont réunis. |
 | **Lieux** | La carte du monde de vos photos. |
