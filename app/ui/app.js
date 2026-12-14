@@ -2,6 +2,7 @@
 "use strict";
 
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const vue = $("#vue");
 const MOIS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
 const T = encodeURIComponent(window.JETON);
@@ -50,6 +51,8 @@ const ICONES = {
   droite: "M9 6l6 6-6 6",
   info: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 8v5M12 16h.01",
   maj: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  croix: "M6 6l12 12M18 6L6 18",
+  passer: "M5 6l6 6-6 6M13 6l6 6-6 6",
 };
 const icone = (n, coul = "currentColor", t = 18) =>
   `<svg width="${t}" height="${t}" viewBox="0 0 24 24" fill="none" stroke="${coul}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONES[n]}"/></svg>`;
@@ -98,6 +101,15 @@ function selection(conteneur, apres) {
 }
 function majSelection(conteneur = vue) {
   conteneur.querySelectorAll(".vig[data-id]").forEach((v) => v.classList.toggle("selectionnee", SEL.ids.has(+v.dataset.id)));
+  // le rond d'un mois ou d'une journée devient bleu seulement quand toutes ses photos et vidéos sont cochées
+  vue.querySelectorAll("[data-tout]").forEach((b) => {
+    const vigs = [...vue.querySelectorAll(`[data-groupe="${b.dataset.tout}"] .vig[data-id]`)];
+    const complet = vigs.length > 0 && vigs.every((v) => SEL.ids.has(+v.dataset.id));
+    b.classList.toggle("complet", complet);
+    b.setAttribute("aria-pressed", complet);
+  });
+  const nTout = $("#n-tout");
+  if (nTout) nTout.textContent = $$("#n-grille .vig[data-id]").every((v) => SEL.ids.has(+v.dataset.id)) && SEL.ids.size ? "Tout désélectionner" : "Tout sélectionner";
   vue.classList.toggle("en-selection", SEL.ids.size > 0);
   let barre = $("#barre-selection");
   if (!SEL.ids.size) { barre?.remove(); return; }
@@ -657,12 +669,14 @@ function confirmerDefinitif({ titre, texte, secondes = 10 }) {
   });
 }
 
-// ------------------------------------------------------------------ Trier (tri manuel Garder / Supprimer)
-const TR = { items: [], i: 0, histo: [], filtre: "", total: 0, tous: 0, faits: 0 };
+// ------------------------------------------------------------------ Trier (tri manuel Garder / Supprimer / Passer)
+// Une photo à la fois : ← Supprimer, → Garder, ↓ Passer (on hésite : la photo revient plus tard), Ctrl+Z Annuler.
+const TR = { items: [], i: 0, histo: [], filtre: "", total: 0, tous: 0, faits: 0, passes: new Set() };
 
 async function chargerTri() {
   const f = TR.filtre;
   const args = f === "video" || f === "photo" ? { type: f } : f ? { mois: f } : {};
+  args.passes = [...TR.passes];  // les photos passées reviennent en dernier
   const r = await api("a_trier", args);
   Object.assign(TR, { items: r.items, i: 0, total: r.total, tous: r.tous, faits: r.faits });
 }
@@ -670,6 +684,8 @@ async function chargerTri() {
 async function vue_trier() {
   const mois = await api("mois_a_trier");
   await chargerTri();
+  const bouton = (id, classe, ic, texte, touche) =>
+    `<div class="tri-action ${classe}"><button class="rond" id="${id}" aria-label="${texte}">${ic}</button><span>${texte}</span>${touche ? `<kbd>${touche}</kbd>` : ""}</div>`;
   vue.innerHTML = `
   <header class="tri-entete">
     <h1>Trier</h1>
@@ -679,19 +695,21 @@ async function vue_trier() {
       ${mois.filter((m) => m.reste).map((m) => { const [a, mo] = m.mois.split("-"); return `<option value="${m.mois}">${MOIS[+mo - 1]} ${a} (${m.reste})</option>`; }).join("")}
     </select>
     <div class="tri-progres"><div class="progres"><div id="t-barre"></div></div><span id="t-compte"></span></div>
-    <a href="#corbeille" class="tri-corbeille">${icone("corbeille", "currentColor", 16)}Corbeille · <span id="t-nbcorb">${nb(S.resume.corbeille)}</span></a>
+    <a href="#corbeille" class="tri-corbeille" title="Voir la corbeille">${icone("corbeille", "currentColor", 15)}<span id="t-nbcorb">${nb(S.resume.corbeille)}</span></a>
   </header>
-  <section class="visionneuse" id="t-vis" aria-label="Photo à trier"></section>
-  <section class="tri-suivantes" id="t-suiv" aria-label="Ensuite"></section>
-  <section class="tri-boutons" aria-label="Décision">
-    <button class="tri-supprimer" id="t-sup">${icone("corbeille", "#fff", 24)}Supprimer<kbd>←</kbd></button>
-    <button class="tri-annuler" id="t-ann" disabled>${icone("annuler", "currentColor", 20)}Annuler</button>
-    <button class="tri-garder" id="t-gar">${icone("ok", "#fff", 24)}Garder<kbd>→</kbd></button>
+  <section class="tri-scene" id="t-vis" aria-label="Photo à trier"></section>
+  <div class="tri-infos" id="t-infos"></div>
+  <section class="tri-actions" aria-label="Décision">
+    ${bouton("t-sup", "sup", icone("croix", "#DC2626", 30), "Supprimer", "←")}
+    ${bouton("t-ann", "petit", icone("annuler", "#6B7280", 20), "Annuler", "")}
+    ${bouton("t-pas", "petit", icone("passer", "#6B7280", 20), "Passer", "↓")}
+    ${bouton("t-gar", "gar", icone("ok", "#16A34A", 30), "Garder", "→")}
   </section>`;
   $("#t-filtre").value = TR.filtre;
-  $("#t-filtre").onchange = async () => { TR.filtre = $("#t-filtre").value; TR.histo = []; await chargerTri(); afficherTri(); };
+  $("#t-filtre").onchange = async () => { TR.filtre = $("#t-filtre").value; TR.histo = []; TR.passes.clear(); await chargerTri(); afficherTri(); };
   $("#t-sup").onclick = () => decider("supprimer");
   $("#t-gar").onclick = () => decider("garder");
+  $("#t-pas").onclick = passerTri;
   $("#t-ann").onclick = annulerTri;
   afficherTri();
 }
@@ -700,25 +718,26 @@ function afficherTri() {
   const vis = $("#t-vis");
   if (!vis) return;
   const m = TR.items[TR.i];
-  const fait = TR.faits, tous = TR.tous || 1;
-  $("#t-barre").style.width = (100 * fait / tous) + "%";
-  $("#t-compte").innerHTML = `<b>${nb(fait)}</b> / ${nb(TR.tous)} · encore ${nb(Math.max(0, TR.total - TR.i))}`;
+  $("#t-barre").style.width = (100 * TR.faits / (TR.tous || 1)) + "%";
+  const reste = Math.max(0, TR.total - TR.i);
+  $("#t-compte").innerHTML = `<b>${nb(TR.faits)}</b> sur ${nb(TR.tous)} · encore ${nb(reste)}`;
   $("#t-ann").disabled = !TR.histo.length;
   $("#t-sup").disabled = $("#t-gar").disabled = !m;
+  $("#t-pas").disabled = !m || reste < 2;  // rien à passer s'il ne reste qu'une photo
   if (!m) {
-    vis.innerHTML = `<div class="tri-fini">${icone("ok", "#86EFAC", 48)}<b>Tout est trié !</b><span>Il ne reste rien à trier ${TR.filtre ? "dans cette sélection" : ""}.</span>
+    vis.innerHTML = `<div class="tri-fini">${icone("ok", "#16A34A", 44)}<b>Tout est trié !</b><span class="muted">Il ne reste rien à trier${TR.filtre ? " dans cette sélection" : ""}.</span>
       <a href="#corbeille" class="btn">Voir la corbeille</a></div>`;
-    $("#t-suiv").innerHTML = "";
+    $("#t-infos").innerHTML = "";
     return;
   }
-  const media = m.type === "video"
+  vis.innerHTML = m.type === "video"
     ? `<video id="t-media" class="tri-media" src="/video/${m.id}?t=${T}" controls autoplay playsinline poster="${m.mini ? mini(m.id) : ""}"></video>`
     : `<img id="t-media" class="tri-media" src="/image/${m.id}?t=${T}" alt="${e(m.nom)}" draggable="false">`;
-  const puces = [dateLongue(m.date), m.lieu, m.personnes.join(", ")].filter(Boolean).map((x) => `<span>${e(x)}</span>`).join("");
-  vis.innerHTML = `${media}
-    <div class="tri-indice g">${icone("gauche", "currentColor", 28)}Glisser</div><div class="tri-indice d">${icone("droite", "currentColor", 28)}Glisser</div>
-    <div class="tri-tampon sup">SUPPRIMER</div><div class="tri-tampon gar">GARDER</div>
-    <div class="tri-infos">${puces}<span class="vide-flex"></span><em>${e(m.nom)} · ${go(m.taille)}${m.type === "video" ? ` · <button class="lien vitesse" id="t-vitesse">Vitesse ×2</button>` : ""}</em></div>`;
+  const date = m.date ? dateLongue(m.date) : "Date inconnue";
+  const autres = [m.lieu, m.personnes.join(", ")].filter(Boolean).map(e);
+  $("#t-infos").innerHTML = `<b>${e(date)}</b>${autres.map((x) => ` · ${x}`).join("")}<span class="muted"> · ${e(m.nom)} · ${go(m.taille)}</span>`
+    + (TR.passes.has(m.id) ? ` <span class="tri-deja">passée tout à l'heure</span>` : "")
+    + (m.type === "video" ? ` · <button class="lien" id="t-vitesse">Vitesse ×2</button>` : "");
   const el = $("#t-media");
   if (m.type === "video") {
     el.onerror = () => { el.outerHTML = `<div class="tri-media video-ko" style="background-image:url('${mini(m.id)}')"><button class="btn" id="t-lecteur">Ouvrir dans le lecteur vidéo</button></div>`; $("#t-lecteur").onclick = () => api("ouvrir", { id: m.id, montrer: false }); };
@@ -726,24 +745,23 @@ function afficherTri() {
   } else {
     el.onerror = () => { el.outerHTML = `<div class="tri-media video-ko" style="background-image:url('${mini(m.id)}')"></div>`; };
   }
-  glisser(vis);
-  // photos suivantes + préchargement
-  const suiv = TR.items.slice(TR.i + 1, TR.i + 11);
-  $("#t-suiv").innerHTML = `<span class="muted">Ensuite</span>` + suiv.map((x) => `<div class="vig" style="background-image:url('${mini(x.id)}')">${x.type === "video" ? `<span class="duree">${duree(x.duree)}</span>` : ""}</div>`).join("");
-  suiv.slice(0, 2).forEach((x) => { if (x.type === "photo") new Image().src = `/image/${x.id}?t=${T}`; });
+  // préchargement des 2 photos suivantes : l'affichage est immédiat
+  TR.items.slice(TR.i + 1, TR.i + 3).forEach((x) => { if (x.type === "photo") new Image().src = `/image/${x.id}?t=${T}`; });
 }
 
 let triOccupe = false;
-async function decider(action, deja) {
+async function decider(action) {
   const m = TR.items[TR.i];
   if (!m || triOccupe) return;
   triOccupe = true;
   const media = $("#t-media");
   if (media?.tagName === "VIDEO") media.pause();
-  if (!deja) await animerSortie(action === "garder" ? 1 : -1);
+  appuye(action === "garder" ? "#t-gar" : "#t-sup");
+  await animerSortie(action === "garder" ? 1 : -1);
   try {
     await api(action, { id: m.id });
     TR.histo.push({ id: m.id, action, i: TR.i });
+    TR.passes.delete(m.id);
     TR.faits += action === "garder" ? 1 : 0;
     if (action === "supprimer") { TR.tous--; S.resume.corbeille++; $("#t-nbcorb").textContent = nb(S.resume.corbeille); $("#nb-corbeille").textContent = nb(S.resume.corbeille); }
     TR.i++;
@@ -752,9 +770,36 @@ async function decider(action, deja) {
   } finally { triOccupe = false; afficherTri(); }
 }
 
+// on hésite : la photo passe en fin de file et reviendra plus tard (rien n'est décidé)
+async function passerTri() {
+  const m = TR.items[TR.i];
+  if (!m || triOccupe || TR.total - TR.i < 2) return;
+  triOccupe = true;
+  const media = $("#t-media");
+  if (media?.tagName === "VIDEO") media.pause();
+  appuye("#t-pas");
+  await animerSortie(0);
+  TR.passes.add(m.id);
+  const partiel = TR.items.length < TR.total;  // la liste chargée n'est qu'un morceau de ce qui reste
+  TR.items.splice(TR.i, 1);
+  if (!partiel) TR.items.push(m);  // elle revient après toutes les autres
+  else if (TR.i >= TR.items.length) await chargerTri();  // le serveur la renverra en dernier
+  TR.histo.push({ id: m.id, action: "passer", item: m });
+  triOccupe = false;
+  afficherTri();
+}
+
 async function annulerTri() {
   const h = TR.histo.pop();
-  if (!h) return;
+  if (!h || triOccupe) return;
+  if (h.action === "passer") {  // on revient sur la photo passée
+    TR.passes.delete(h.id);
+    const idx = TR.items.findIndex((x) => x.id === h.id);
+    if (idx >= 0) TR.items.splice(idx, 1);
+    TR.items.splice(TR.i, 0, h.item);
+    afficherTri();
+    return;
+  }
   await api("annuler", { id: h.id });
   if (h.action === "supprimer") { TR.tous++; S.resume.corbeille--; $("#nb-corbeille").textContent = S.resume.corbeille ? nb(S.resume.corbeille) : ""; $("#t-nbcorb").textContent = nb(S.resume.corbeille); }
   else TR.faits--;
@@ -767,52 +812,32 @@ async function annulerTri() {
   toast("Décision annulée.");
 }
 
+// petit retour visuel quand on choisit au clavier
+function appuye(sel) {
+  const b = $(sel);
+  if (!b) return;
+  b.classList.add("appuye");
+  setTimeout(() => b.classList.remove("appuye"), 180);
+}
+
+// la photo s'en va doucement : à gauche (supprimer), à droite (garder), vers le bas (passer)
 function animerSortie(sens) {
   return new Promise((ok) => {
     const el = $("#t-media");
     if (!el) return ok();
-    $(`.tri-tampon.${sens > 0 ? "gar" : "sup"}`)?.classList.add("visible");
-    el.style.transition = "transform .22s ease-in, opacity .22s ease-in";
-    el.style.transform = `translateX(${sens * 120}%) rotate(${sens * 12}deg)`;
+    el.style.transition = "transform .16s ease-in, opacity .16s ease-in";
+    el.style.transform = sens ? `translateX(${sens * 60}px)` : "translateY(30px) scale(.97)";
     el.style.opacity = "0";
-    setTimeout(ok, 220);
+    setTimeout(ok, 160);
   });
-}
-
-// glisser la photo à gauche (supprimer) ou à droite (garder)
-function glisser(vis) {
-  const el = $("#t-media");
-  if (!el || el.tagName === "VIDEO") return; // sur une vidéo, la souris sert aux commandes de lecture
-  let x0 = null, dx = 0;
-  el.onpointerdown = (ev) => { x0 = ev.clientX; dx = 0; el.setPointerCapture(ev.pointerId); el.style.transition = "none"; };
-  el.onpointermove = (ev) => {
-    if (x0 === null) return;
-    dx = ev.clientX - x0;
-    el.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
-    $(".tri-tampon.gar").style.opacity = Math.max(0, Math.min(1, dx / 120));
-    $(".tri-tampon.sup").style.opacity = Math.max(0, Math.min(1, -dx / 120));
-  };
-  el.onpointerup = async () => {
-    if (x0 === null) return;
-    x0 = null;
-    if (Math.abs(dx) > 120) {
-      el.style.transition = "transform .18s ease-in, opacity .18s";
-      el.style.transform = `translateX(${Math.sign(dx) * 120}%) rotate(${Math.sign(dx) * 12}deg)`;
-      el.style.opacity = "0";
-      setTimeout(() => decider(dx > 0 ? "garder" : "supprimer", true), 180);
-    } else {
-      el.style.transition = "transform .2s";
-      el.style.transform = "";
-      document.querySelectorAll(".tri-tampon").forEach((t) => (t.style.opacity = ""));
-    }
-  };
 }
 
 // raccourcis clavier de l'écran Trier
 document.addEventListener("keydown", (ev) => {
-  if (!location.hash.startsWith("#trier") || $("#voile-confirmer") || ev.target.matches("input, select, textarea")) return;
+  if (!location.hash.startsWith("#trier") || $("#voile-confirmer") || $("#voile-maj") || ev.target.matches("input, select, textarea")) return;
   if (ev.key === "ArrowLeft") { ev.preventDefault(); decider("supprimer"); }
   else if (ev.key === "ArrowRight") { ev.preventDefault(); decider("garder"); }
+  else if (ev.key === "ArrowDown") { ev.preventDefault(); passerTri(); }
   else if ((ev.key === "z" && (ev.ctrlKey || ev.metaKey)) || ev.key === "Backspace") { ev.preventDefault(); annulerTri(); }
   else if (ev.key === " ") { const v = $("#t-media"); if (v?.tagName === "VIDEO") { ev.preventDefault(); v.paused ? v.play() : v.pause(); } }
 });
@@ -842,7 +867,7 @@ async function vue_corbeille() {
   $("#tout-recup")?.addEventListener("click", async () => { const r = await api("recuperer"); maj(`${nb(r.n)} fichiers récupérés.`); });
   $("#vider-corb")?.addEventListener("click", async () => {
     if (!(await confirmerDefinitif({ titre: `Supprimer définitivement ${nb(c.items.length)} fichier${c.items.length > 1 ? "s" : ""} ?`,
-      texte: `${quoi} (${go(c.octets)}) vont être effacées de votre ordinateur. <strong>Après, vous ne pourrez plus jamais les récupérer.</strong>`, secondes: 10 }))) return;
+      texte: `${quoi} (${go(c.octets)}) ${c.items.length > 1 ? "vont être effacées" : "va être effacée"} de votre ordinateur. <strong>Après, vous ne pourrez plus jamais ${c.items.length > 1 ? "les" : "la"} récupérer.</strong>`, secondes: 5 }))) return;
     const r = await api("supprimer_definitivement"); maj(`${nb(r.n)} fichiers supprimés définitivement, ${go(r.octets)} libérés.`);
   });
 }

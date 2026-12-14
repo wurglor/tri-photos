@@ -46,8 +46,8 @@ Vous pouvez aussi cliquer sur **« Rechercher une mise à jour »** en bas du me
 | **Lieux** | La carte du monde de vos photos. |
 | **Doublons** | Les doublons repérés (photos **et vidéos**), les rafales à trier (la plus nette est signalée, un bouton la garde partout d'un coup), et le bouton pour libérer la place. |
 | **Nettoyer** | Ce que vous voudrez sûrement supprimer : **photos floues**, **trop sombres**, **captures d'écran**, **images reçues par WhatsApp**, **vidéos de moins de 2 secondes**, et **les plus gros fichiers**. Tout passe par la corbeille. |
-| **Trier** | Les photos et vidéos une par une, en grand : **Garder** (→) ou **Supprimer** (←), ou glissez la photo à droite / à gauche. **Annuler** (Ctrl+Z) revient en arrière. Les vidéos se lisent directement (vitesse ×2 possible). |
-| **Corbeille** | Ce que vous avez supprimé (Trier, Nettoyer, Photothèque). **Récupérer** remet le fichier à sa place ; **Vider la corbeille** l'efface pour de bon, après un compte à rebours de 10 secondes pour vous laisser réfléchir. |
+| **Trier** | Les photos et vidéos une par une, en grand : **Garder** (→) ou **Supprimer** (←). Vous hésitez ? **Passer** (↓) : elle reviendra plus tard. **Annuler** (Ctrl+Z) revient en arrière. Les vidéos se lisent directement (vitesse ×2 possible). |
+| **Corbeille** | Ce que vous avez supprimé (Trier, Nettoyer, Photothèque). **Récupérer** remet le fichier à sa place ; **Vider la corbeille** l'efface pour de bon, après un compte à rebours de 5 secondes pour vous laisser réfléchir. |
 
 ### Comment c'est rangé
 

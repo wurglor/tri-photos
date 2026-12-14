@@ -405,8 +405,9 @@ class Api:
         return {"ok": True, "supprimes": n}
 
     # ------------------------------------------------------------ tri manuel
-    def a_trier(self, mois=None, type=None, revoir=False, limite=300):
-        """Les photos et vidéos à passer en revue (pas encore « gardées » à la main), les plus anciennes d'abord."""
+    def a_trier(self, mois=None, type=None, revoir=False, limite=300, passes=None):
+        """Les photos et vidéos à passer en revue (pas encore « gardées » à la main), les plus anciennes d'abord.
+        passes : celles que l'on a « passées » (on hésite) ; elles reviennent en dernier."""
         ou, args = ["statut IN ('nouveau','garde')"], []
         if not revoir:
             ou.append("verifie IS NULL")
@@ -418,7 +419,11 @@ class Api:
             args.append(type)
         where = " AND ".join(ou)
         total = self.cat.un(f"SELECT COUNT(*) n FROM medias WHERE {where}", args)["n"]
-        rows = self.cat.q(f"SELECT * FROM medias WHERE {where} ORDER BY date LIMIT ?", args + [limite])
+        ordre = "date"
+        ids = ",".join(str(int(i)) for i in (passes or [])[:20000])
+        if ids:
+            ordre = f"id IN ({ids}), date"
+        rows = self.cat.q(f"SELECT * FROM medias WHERE {where} ORDER BY {ordre} LIMIT ?", args + [limite])
         tous = self.cat.un("SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde')")["n"]
         faits = self.cat.un("SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde') AND verifie=1")["n"]
         return {"total": total, "tous": tous, "faits": faits,
