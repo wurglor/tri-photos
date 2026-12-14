@@ -1,0 +1,7 @@
+__pycache__/
+_version.py
+build/
+dist/
+*.spec
+sortie/
+.DS_Store
