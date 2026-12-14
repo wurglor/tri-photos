@@ -393,6 +393,10 @@ class Api:
                 "mis_de_cote": tot["mis_de_cote"] or 0, "octets_cote": tot["o_cote"] or 0}
 
     def garder_rafale(self, rafale, id):
+        with self.cat.lot():
+            return self._garder_rafale(rafale, id)
+
+    def _garder_rafale(self, rafale, id):
         c = self.cat
         for m in c.q("SELECT * FROM medias WHERE rafale=? AND id!=? AND statut IN ('nouveau','garde')", (rafale, id)):
             chemin = m["chemin"]
@@ -407,7 +411,10 @@ class Api:
 
     def garder_plus_nettes(self):
         """Pour chaque rafale : garde la photo la plus nette, les autres vont avec les doublons."""
-        c = self.cat
+        with self.cat.lot():
+            return self._garder_plus_nettes(self.cat)
+
+    def _garder_plus_nettes(self, c):
         n = 0
         for r in c.q("SELECT rafale FROM medias WHERE rafale IS NOT NULL AND statut IN ('nouveau','garde') GROUP BY rafale HAVING COUNT(*)>1"):
             g = c.q("SELECT id, nettete FROM medias WHERE rafale=? AND statut IN ('nouveau','garde')", (r["rafale"],))
@@ -420,12 +427,13 @@ class Api:
         c = self.cat
         d = c.bibliotheque / "Doublons"
         n = 0
-        for m in c.q("SELECT id, chemin FROM medias WHERE statut='doublon' AND chemin IS NOT NULL"):
-            p = Path(m["chemin"])
-            if d in p.parents and p.exists():
-                p.unlink()
-                n += 1
-            c.maj(m["id"], chemin=None)
+        with c.lot():
+            for m in c.q("SELECT id, chemin FROM medias WHERE statut='doublon' AND chemin IS NOT NULL"):
+                p = Path(m["chemin"])
+                if d in p.parents and p.exists():
+                    p.unlink()
+                    n += 1
+                c.maj(m["id"], chemin=None)
         return {"ok": True, "supprimes": n}
 
     # ------------------------------------------------------------ tri manuel
@@ -510,7 +518,8 @@ class Api:
         return res
 
     def corbeille_plusieurs(self, ids):
-        n = sum(bool(corbeille.mettre_a_la_corbeille(self.cat, i)) for i in ids)
+        with self.cat.lot():
+            n = sum(bool(corbeille.mettre_a_la_corbeille(self.cat, i)) for i in ids)
         self._apres_changement()
         return {"ok": True, "n": n}
 
@@ -530,14 +539,16 @@ class Api:
     def recuperer(self, ids=None):
         if ids is None:
             ids = [m["id"] for m in self.cat.q(f"SELECT id FROM medias WHERE {CORBEILLE_VISIBLE}")]
-        n = sum(corbeille.recuperer(self.cat, i) for i in ids)
+        with self.cat.lot():
+            n = sum(corbeille.recuperer(self.cat, i) for i in ids)
         self._apres_changement()
         return {"ok": True, "n": n}
 
     def supprimer_definitivement(self, ids=None):
         if ids is None:
             ids = [m["id"] for m in self.cat.q("SELECT id FROM medias WHERE statut='corbeille'")]
-        octets = sum(corbeille.supprimer_definitivement(self.cat, i) for i in ids)
+        with self.cat.lot():
+            octets = sum(corbeille.supprimer_definitivement(self.cat, i) for i in ids)
         self._apres_changement()
         return {"ok": True, "n": len(ids), "octets": octets}
 
@@ -563,6 +574,34 @@ class Api:
 
 
 # ---------------------------------------------------------------- HTTP
+_CONVERTIES = {}          # (chemin, date de modif.) -> JPEG : les dernières photos HEIC/TIFF… converties
+_CONVERTIES_LOCK = threading.Lock()
+
+
+def _convertie(p: Path) -> bytes:
+    """Photo que la fenêtre ne sait pas afficher (HEIC, TIFF…) convertie en JPEG de 2048 px au plus.
+    Réduite avant d'être tournée et convertie (bien plus rapide) ; les 40 dernières restent en mémoire
+    (retour en arrière, « Annuler » : affichage immédiat)."""
+    import io
+    from PIL import Image, ImageOps
+    from . import analyse  # noqa: F401 (active la lecture HEIC)
+    cle = (str(p), p.stat().st_mtime)
+    with _CONVERTIES_LOCK:
+        if cle in _CONVERTIES:
+            return _CONVERTIES[cle]
+    with Image.open(p) as img:
+        img.draft("RGB", (2048, 2048))
+        img.thumbnail((2048, 2048), Image.BILINEAR, reducing_gap=2.0)
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        tampon = io.BytesIO()
+        img.save(tampon, "JPEG", quality=85)
+    with _CONVERTIES_LOCK:
+        _CONVERTIES[cle] = tampon.getvalue()
+        while len(_CONVERTIES) > 40:
+            _CONVERTIES.pop(next(iter(_CONVERTIES)))
+    return tampon.getvalue()
+
+
 def creer_serveur(api: Api):
     class Gestion(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -618,15 +657,7 @@ def creer_serveur(api: Api):
             if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
                 return self._fichier(p)
             try:
-                import io
-                from PIL import Image, ImageOps
-                from . import analyse  # active la lecture HEIC
-                with Image.open(p) as img:
-                    img = ImageOps.exif_transpose(img).convert("RGB")
-                    img.thumbnail((2400, 2400))
-                    tampon = io.BytesIO()
-                    img.save(tampon, "JPEG", quality=88)
-                return self._envoyer(200, tampon.getvalue(), "image/jpeg")
+                return self._envoyer(200, _convertie(p), "image/jpeg")
             except Exception:
                 return self._envoyer(415, b"")
 

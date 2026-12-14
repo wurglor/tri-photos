@@ -442,7 +442,7 @@ async function vue_phototheque() {
   const jour = (iso) => { const d = new Date(iso); const j = d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }); return j.charAt(0).toUpperCase() + j.slice(1); };
   const nomMois = (k) => { if (!k) return "Date inconnue"; const [a, mo] = k.split("-"); return `${MOIS[+mo - 1]} ${a}`; };
   const cle = (k) => k || "inconnue";
-  let mois = [], total = 0, obs = null;
+  let mois = [], total = 0, obs = null, loin = null;
 
   // 1. tous les mois de la photothèque, chacun avec une place réservée ; les photos sont chargées quand on s'en approche
   async function construire() {
@@ -458,8 +458,10 @@ async function vue_phototheque() {
         <h2 class="mois-titre"><button class="tout" data-tout="${k}" aria-label="Sélectionner le mois">${icone("ok", "#fff", 12)}</button>${nomMois(m.mois)} <span>· ${nb(m.n)}${m.lieux.length ? " · " + e(m.lieux.join(" · ")) : ""}</span></h2>
         <div class="jours"></div></section>`;
     }).join("");
-    obs?.disconnect();
+    obs?.disconnect(); loin?.disconnect();
     obs = new IntersectionObserver((entrees) => entrees.forEach((en) => { if (en.isIntersecting) chargerMois(en.target); }), { root: vue, rootMargin: "900px 0px" });
+    // les mois partis loin de l'écran sont vidés (en gardant leur place) : la page reste légère, même avec 50 000 photos
+    loin = new IntersectionObserver((entrees) => entrees.forEach((en) => { if (!en.isIntersecting) dechargerMois(en.target); }), { root: vue, rootMargin: "3500px 0px" });
     liste.querySelectorAll(".mois-bloc").forEach((s) => obs.observe(s));
     dessinerFrise();
   }
@@ -482,7 +484,18 @@ async function vue_phototheque() {
         <div class="grille-photos">${g.map((m) => vignette(m, "", { coche: true })).join("")}</div></div>`;
     }).join("");
     if (auDessus) vue.scrollTop += sec.offsetHeight - avant;
+    sec.dataset.charge = "2";
+    loin.observe(sec);
     majSelection(liste);
+  }
+
+  function dechargerMois(sec) {
+    if (sec.dataset.charge !== "2" || !sec.isConnected) return;
+    loin.unobserve(sec);
+    sec.style.minHeight = `${sec.offsetHeight}px`; // même hauteur : rien ne bouge à l'écran
+    $(".jours", sec).innerHTML = "";
+    delete sec.dataset.charge;
+    obs.observe(sec); // rechargé quand on s'en approche
   }
 
   // 2. la frise : une règle faite de petits traits horizontaux ; chaque mois y prend une place proportionnelle
@@ -570,7 +583,7 @@ async function vue_phototheque() {
   }
   // écouteurs posés sur la fenêtre et sur <main> : retirés dès qu'on quitte la photothèque
   const fin = new AbortController();
-  const encore = () => { if (frise.isConnected) return true; fin.abort(); obs?.disconnect(); return false; };
+  const encore = () => { if (frise.isConnected) return true; fin.abort(); obs?.disconnect(); loin?.disconnect(); return false; };
   let rafScroll = 0;
   vue.addEventListener("scroll", () => { if (encore() && !rafScroll) rafScroll = requestAnimationFrame(() => { rafScroll = 0; suivre(); }); }, { signal: fin.signal });
   const fraction = (ev) => Math.min(Math.max((ev.clientY - rail().top) / rail().height, 0), 1);
@@ -877,8 +890,8 @@ function afficherTri() {
   } else {
     el.onerror = () => { el.outerHTML = `<div class="tri-media video-ko" style="background-image:url('${mini(m.id)}')"></div>`; };
   }
-  // préchargement des 2 photos suivantes : l'affichage est immédiat
-  TR.items.slice(TR.i + 1, TR.i + 3).forEach((x) => { if (x.type === "photo") new Image().src = `/image/${x.id}?t=${T}`; });
+  // préchargement des 3 photos suivantes : l'affichage est immédiat
+  TR.items.slice(TR.i + 1, TR.i + 4).forEach((x) => { if (x.type === "photo") new Image().src = `/image/${x.id}?t=${T}`; });
 }
 
 let triOccupe = false;

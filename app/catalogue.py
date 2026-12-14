@@ -2,6 +2,8 @@
 sa date, son lieu, ses visages et ses doublons."""
 import sqlite3
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -58,7 +60,43 @@ class Catalogue:
                          ("compagnon_de", "INTEGER"), ("analyse_v", "INTEGER")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE medias ADD COLUMN {col} {typ}")
+        # index ajoutés pour aller plus vite (doublons, rafales, Live Photos / RAW)
+        self.db.executescript("""CREATE INDEX IF NOT EXISTS i_meilleur ON medias(meilleur_id);
+                                 CREATE INDEX IF NOT EXISTS i_rafale ON medias(rafale);
+                                 CREATE INDEX IF NOT EXISTS i_compagnon ON medias(compagnon_de);""")
         self.db.commit()
+        self._lots, self._valide = 0, time.monotonic()
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone():
+            self.statistiques()
+
+    def statistiques(self):
+        """Aide SQLite à choisir la façon la plus rapide de chercher (à refaire après une analyse)."""
+        with self.lock:
+            self.db.execute("ANALYZE")
+            self.db.commit()
+
+    # -- écritures groupées ------------------------------------------------------
+    @contextmanager
+    def lot(self):
+        """Pendant un traitement de beaucoup de fichiers (rangement, corbeille…), les écritures sont validées
+        ensemble au plus toutes les secondes au lieu d'une fois par fichier : des centaines de fois plus rapide."""
+        with self.lock:
+            self._lots += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._lots -= 1
+                if not self._lots:
+                    self._valider()
+
+    def _valider(self):
+        self.db.commit()
+        self._valide = time.monotonic()
+
+    def _apres_ecriture(self):
+        if not self._lots or time.monotonic() - self._valide > 1:
+            self._valider()
 
     # -- accès simples -------------------------------------------------------
     def q(self, sql, args=()):
@@ -72,13 +110,13 @@ class Catalogue:
     def ex(self, sql, args=()):
         with self.lock:
             c = self.db.execute(sql, args)
-            self.db.commit()
+            self._apres_ecriture()
             return c.lastrowid
 
     def exm(self, sql, lignes):
         with self.lock:
             self.db.executemany(sql, lignes)
-            self.db.commit()
+            self._apres_ecriture()
 
     def maj(self, mid, **champs):
         if champs:
@@ -114,7 +152,7 @@ class Catalogue:
 
     def valider(self):
         with self.lock:
-            self.db.commit()
+            self._valider()
 
     def miniature(self, mid):
         return self.miniatures / f"{mid}.jpg"

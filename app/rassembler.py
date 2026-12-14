@@ -271,9 +271,14 @@ class Moteur:
             self.phase("Regroupement des visages")
             from .visages import regrouper
             regrouper(cat)
+        cat.statistiques()
 
     def doublons(self, options, stop):
         """Marque les doublons exacts, les copies réduites et les rafales."""
+        with self.cat.lot():
+            self._doublons(options, stop)
+
+    def _doublons(self, options, stop):
         cat = self.cat
         self.phase("Recherche des doublons")
         tous = cat.q("SELECT * FROM medias WHERE (statut != 'doublon' OR meilleur_id IS NULL) AND statut NOT IN ('corbeille','supprime')")
@@ -433,6 +438,10 @@ class Moteur:
         return self.cat.bibliotheque / f"{d.year}" / mois
 
     def ranger(self, options):
+        with self.cat.lot():
+            self._ranger(options)
+
+    def _ranger(self, options):
         cat = self.cat
         deplacer = not options.get("copier", True)
         a_ranger = cat.q("SELECT * FROM medias WHERE statut='nouveau' ORDER BY date")
