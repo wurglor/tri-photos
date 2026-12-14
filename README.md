@@ -35,6 +35,8 @@ L'appli n'est pas signée (la signature Apple et Microsoft est payante), donc le
 | **Personnes** | Les visages reconnus. Donnez-leur un nom (« Qui est-ce ? ») ; deux visages avec le même nom sont réunis. |
 | **Lieux** | La carte du monde de vos photos. |
 | **Doublons** | Les doublons repérés, les rafales à trier, et le bouton pour libérer la place. |
+| **Trier** | Les photos et vidéos une par une, en grand : **Garder** (→) ou **Supprimer** (←), ou glissez la photo à droite / à gauche. **Annuler** (Ctrl+Z) revient en arrière. Les vidéos se lisent directement (vitesse ×2 possible). |
+| **Corbeille** | Ce que vous avez supprimé dans « Trier ». **Récupérer** remet le fichier à sa place ; **Vider la corbeille** l'efface pour de bon, après un compte à rebours de 10 secondes pour vous laisser réfléchir. |
 
 ### Comment c'est rangé
 
@@ -46,6 +48,7 @@ Photothèque/
   Personnes/
     Léa/              ← liens vers ses photos (aucune place en plus)
   Doublons/           ← seulement en mode « déplacer »
+  Corbeille/          ← ce que vous avez supprimé dans « Trier », récupérable
   Où sont mes fichiers.csv   ← la liste complète, à ouvrir dans Excel ou Numbers
 ```
 

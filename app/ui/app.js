@@ -44,6 +44,11 @@ const ICONES = {
   copie: "M8 8h12v12H8zM4 16V4h12",
   ok: "M5 12l5 5L20 7",
   play: "M6 4l14 8-14 8z",
+  corbeille: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
+  annuler: "M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3",
+  gauche: "M15 6l-6 6 6 6",
+  droite: "M9 6l6 6-6 6",
+  info: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 8v5M12 16h.01",
 };
 const icone = (n, coul = "currentColor", t = 18) =>
   `<svg width="${t}" height="${t}" viewBox="0 0 24 24" fill="none" stroke="${coul}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONES[n]}"/></svg>`;
@@ -66,6 +71,8 @@ async function rafraichirEtat() {
     $("#nb-personnes").textContent = S.resume.personnes || "";
     $("#nb-lieux").textContent = S.resume.lieux || "";
     $("#nb-doublons").textContent = S.resume.d ? nb(S.resume.d) : "";
+    $("#nb-trier").textContent = S.resume.a_trier ? nb(S.resume.a_trier) : "";
+    $("#nb-corbeille").textContent = S.resume.corbeille ? nb(S.resume.corbeille) : "";
     $("#pied").innerHTML = `Photothèque :<br>${e(S.etat.bibliotheque)}<br><button class="lien" id="ouvrir-biblio">Ouvrir le dossier</button><br>Version ${e(S.etat.version)}`;
     $("#ouvrir-biblio").onclick = () => api("ouvrir_bibliotheque");
   }
@@ -127,7 +134,7 @@ async function route() {
   const nom = (location.hash.slice(1).split("?")[0]) || "rassembler";
   document.querySelectorAll("nav.menu a").forEach((a) => a.classList.toggle("actif", a.dataset.vue === nom));
   if (!S.etat.bibliotheque) return vue_accueil();
-  const f = { rassembler: vue_rassembler, phototheque: vue_phototheque, rechercher: vue_rechercher, personnes: vue_personnes, lieux: vue_lieux, doublons: vue_doublons }[nom] || vue_rassembler;
+  const f = { rassembler: vue_rassembler, phototheque: vue_phototheque, rechercher: vue_rechercher, personnes: vue_personnes, lieux: vue_lieux, doublons: vue_doublons, trier: vue_trier, corbeille: vue_corbeille }[nom] || vue_rassembler;
   vue.scrollTop = 0;
   await f();
 }
@@ -411,11 +418,233 @@ async function vue_doublons() {
     ${d.groupes.length ? d.groupes.map((g) => `<section class="carte"><div class="groupe">${carteDbl(g.garde, true)}${g.doublons.map((m) => carteDbl(m, false)).join("")}</div></section>`).join("")
       : `<div class="vide"><b>Aucun doublon</b>Les doublons apparaîtront ici après une analyse.</div>`}`;
   $("#vider")?.addEventListener("click", async () => {
-    if (!confirm("Supprimer définitivement les doublons du dossier « Doublons » ? Les meilleures versions restent dans la photothèque.")) return;
+    if (!(await confirmerDefinitif({ titre: `Supprimer définitivement ${nb(d.mis_de_cote)} doublons ?`,
+      texte: `Les doublons du dossier « Doublons » (${go(d.octets_cote)}) vont être effacés. Les meilleures versions restent dans la photothèque. <strong>Après, vous ne pourrez plus jamais les récupérer.</strong>`, secondes: 10 }))) return;
     const r = await api("vider_doublons"); toast(`${nb(r.supprimes)} doublons supprimés.`); await rafraichirEtat(); vue_doublons();
   });
   vue.querySelectorAll("[data-rafale]").forEach((b) => (b.onclick = async () => { await api("garder_rafale", { rafale: +b.dataset.rafale, id: +b.dataset.id }); toast("Meilleure photo gardée."); await rafraichirEtat(); vue_doublons(); }));
   vue.querySelectorAll(".groupe .vig:not([data-rafale])").forEach((b) => (b.onclick = () => ouvrirFiche(+b.dataset.id)));
+}
+
+// ------------------------------------------------------------------ confirmation avec compte à rebours
+// Pour toute suppression définitive : le bouton rouge ne s'active qu'à la fin du compte à rebours.
+function confirmerDefinitif({ titre, texte, secondes = 10 }) {
+  return new Promise((fin) => {
+    const v = document.createElement("div");
+    v.className = "voile"; v.id = "voile-confirmer";
+    const C = 2 * Math.PI * 15;
+    v.innerHTML = `<div class="boite confirmer" role="alertdialog" aria-labelledby="c-titre">
+      <div class="danger-icone"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg></div>
+      <h2 id="c-titre">${e(titre)}</h2>
+      <p class="c-texte">${texte}</p>
+      <p class="muted" style="margin:0;font-size:13px">Prenez quelques secondes pour y réfléchir : le bouton s'active à la fin du compte à rebours.</p>
+      <div class="c-boutons"><button class="btn principal" id="c-non">Annuler</button>
+        <button class="btn-definitif" id="c-oui" disabled><svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true" id="c-anneau"><circle cx="18" cy="18" r="15" fill="none" stroke="#FECACA" stroke-width="4"/><circle id="c-arc" cx="18" cy="18" r="15" fill="none" stroke="#DC2626" stroke-width="4" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${C} ${C}"/><text id="c-n" x="18" y="23" text-anchor="middle" font-size="14" font-weight="700" fill="#B91C1C">${secondes}</text></svg>Supprimer définitivement</button></div></div>`;
+    document.body.appendChild(v);
+    $("#c-non").focus();
+    let n = secondes;
+    const t = setInterval(() => {
+      n--;
+      $("#c-n").textContent = n;
+      $("#c-arc").setAttribute("stroke-dasharray", `${(C * n) / secondes} ${C}`);
+      if (n <= 0) { clearInterval(t); $("#c-anneau").remove(); $("#c-oui").disabled = false; }
+    }, 1000);
+    const fermer = (rep) => { clearInterval(t); v.remove(); document.removeEventListener("keydown", echap, true); fin(rep); };
+    const echap = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); fermer(false); } };
+    document.addEventListener("keydown", echap, true);
+    $("#c-non").onclick = () => fermer(false);
+    $("#c-oui").onclick = () => fermer(true);
+  });
+}
+
+// ------------------------------------------------------------------ Trier (tri manuel Garder / Supprimer)
+const TR = { items: [], i: 0, histo: [], filtre: "", total: 0, tous: 0, faits: 0 };
+
+async function chargerTri() {
+  const f = TR.filtre;
+  const args = f === "video" || f === "photo" ? { type: f } : f ? { mois: f } : {};
+  const r = await api("a_trier", args);
+  Object.assign(TR, { items: r.items, i: 0, total: r.total, tous: r.tous, faits: r.faits });
+}
+
+async function vue_trier() {
+  const mois = await api("mois_a_trier");
+  await chargerTri();
+  vue.innerHTML = `
+  <header class="tri-entete">
+    <h1>Trier</h1>
+    <select id="t-filtre" aria-label="Quoi trier">
+      <option value="">Tout (${nb(mois.reduce((a, m) => a + m.reste, 0))} à trier)</option>
+      <option value="photo">Photos uniquement</option><option value="video">Vidéos uniquement</option>
+      ${mois.filter((m) => m.reste).map((m) => { const [a, mo] = m.mois.split("-"); return `<option value="${m.mois}">${MOIS[+mo - 1]} ${a} (${m.reste})</option>`; }).join("")}
+    </select>
+    <div class="tri-progres"><div class="progres"><div id="t-barre"></div></div><span id="t-compte"></span></div>
+    <a href="#corbeille" class="tri-corbeille">${icone("corbeille", "currentColor", 16)}Corbeille · <span id="t-nbcorb">${nb(S.resume.corbeille)}</span></a>
+  </header>
+  <section class="visionneuse" id="t-vis" aria-label="Photo à trier"></section>
+  <section class="tri-suivantes" id="t-suiv" aria-label="Ensuite"></section>
+  <section class="tri-boutons" aria-label="Décision">
+    <button class="tri-supprimer" id="t-sup">${icone("corbeille", "#fff", 24)}Supprimer<kbd>←</kbd></button>
+    <button class="tri-annuler" id="t-ann" disabled>${icone("annuler", "currentColor", 20)}Annuler</button>
+    <button class="tri-garder" id="t-gar">${icone("ok", "#fff", 24)}Garder<kbd>→</kbd></button>
+  </section>`;
+  $("#t-filtre").value = TR.filtre;
+  $("#t-filtre").onchange = async () => { TR.filtre = $("#t-filtre").value; TR.histo = []; await chargerTri(); afficherTri(); };
+  $("#t-sup").onclick = () => decider("supprimer");
+  $("#t-gar").onclick = () => decider("garder");
+  $("#t-ann").onclick = annulerTri;
+  afficherTri();
+}
+
+function afficherTri() {
+  const vis = $("#t-vis");
+  if (!vis) return;
+  const m = TR.items[TR.i];
+  const fait = TR.faits, tous = TR.tous || 1;
+  $("#t-barre").style.width = (100 * fait / tous) + "%";
+  $("#t-compte").innerHTML = `<b>${nb(fait)}</b> / ${nb(TR.tous)} · encore ${nb(Math.max(0, TR.total - TR.i))}`;
+  $("#t-ann").disabled = !TR.histo.length;
+  $("#t-sup").disabled = $("#t-gar").disabled = !m;
+  if (!m) {
+    vis.innerHTML = `<div class="tri-fini">${icone("ok", "#86EFAC", 48)}<b>Tout est trié !</b><span>Il ne reste rien à trier ${TR.filtre ? "dans cette sélection" : ""}.</span>
+      <a href="#corbeille" class="btn">Voir la corbeille</a></div>`;
+    $("#t-suiv").innerHTML = "";
+    return;
+  }
+  const media = m.type === "video"
+    ? `<video id="t-media" class="tri-media" src="/video/${m.id}?t=${T}" controls autoplay playsinline poster="${m.mini ? mini(m.id) : ""}"></video>`
+    : `<img id="t-media" class="tri-media" src="/image/${m.id}?t=${T}" alt="${e(m.nom)}" draggable="false">`;
+  const puces = [dateLongue(m.date), m.lieu, m.personnes.join(", ")].filter(Boolean).map((x) => `<span>${e(x)}</span>`).join("");
+  vis.innerHTML = `${media}
+    <div class="tri-indice g">${icone("gauche", "currentColor", 28)}Glisser</div><div class="tri-indice d">${icone("droite", "currentColor", 28)}Glisser</div>
+    <div class="tri-tampon sup">SUPPRIMER</div><div class="tri-tampon gar">GARDER</div>
+    <div class="tri-infos">${puces}<span class="vide-flex"></span><em>${e(m.nom)} · ${go(m.taille)}${m.type === "video" ? ` · <button class="lien vitesse" id="t-vitesse">Vitesse ×2</button>` : ""}</em></div>`;
+  const el = $("#t-media");
+  if (m.type === "video") {
+    el.onerror = () => { el.outerHTML = `<div class="tri-media video-ko" style="background-image:url('${mini(m.id)}')"><button class="btn" id="t-lecteur">Ouvrir dans le lecteur vidéo</button></div>`; $("#t-lecteur").onclick = () => api("ouvrir", { id: m.id, montrer: false }); };
+    $("#t-vitesse").onclick = () => { const v = $("#t-media"); if (v?.tagName === "VIDEO") { v.playbackRate = v.playbackRate === 2 ? 1 : 2; $("#t-vitesse").textContent = v.playbackRate === 2 ? "Vitesse normale" : "Vitesse ×2"; } };
+  } else {
+    el.onerror = () => { el.outerHTML = `<div class="tri-media video-ko" style="background-image:url('${mini(m.id)}')"></div>`; };
+  }
+  glisser(vis);
+  // photos suivantes + préchargement
+  const suiv = TR.items.slice(TR.i + 1, TR.i + 11);
+  $("#t-suiv").innerHTML = `<span class="muted">Ensuite</span>` + suiv.map((x) => `<div class="vig" style="background-image:url('${mini(x.id)}')">${x.type === "video" ? `<span class="duree">${duree(x.duree)}</span>` : ""}</div>`).join("");
+  suiv.slice(0, 2).forEach((x) => { if (x.type === "photo") new Image().src = `/image/${x.id}?t=${T}`; });
+}
+
+let triOccupe = false;
+async function decider(action, deja) {
+  const m = TR.items[TR.i];
+  if (!m || triOccupe) return;
+  triOccupe = true;
+  const media = $("#t-media");
+  if (media?.tagName === "VIDEO") media.pause();
+  if (!deja) await animerSortie(action === "garder" ? 1 : -1);
+  try {
+    await api(action, { id: m.id });
+    TR.histo.push({ id: m.id, action, i: TR.i });
+    TR.faits += action === "garder" ? 1 : 0;
+    if (action === "supprimer") { TR.tous--; S.resume.corbeille++; $("#t-nbcorb").textContent = nb(S.resume.corbeille); $("#nb-corbeille").textContent = nb(S.resume.corbeille); }
+    TR.i++;
+    if (TR.i >= TR.items.length && TR.total > TR.items.length) { await chargerTri(); }
+    $("#nb-trier").textContent = nb(Math.max(0, (S.resume.a_trier = (S.resume.a_trier || 1) - 1)));
+  } finally { triOccupe = false; afficherTri(); }
+}
+
+async function annulerTri() {
+  const h = TR.histo.pop();
+  if (!h) return;
+  await api("annuler", { id: h.id });
+  if (h.action === "supprimer") { TR.tous++; S.resume.corbeille--; $("#nb-corbeille").textContent = S.resume.corbeille ? nb(S.resume.corbeille) : ""; $("#t-nbcorb").textContent = nb(S.resume.corbeille); }
+  else TR.faits--;
+  S.resume.a_trier++;
+  $("#nb-trier").textContent = nb(S.resume.a_trier);
+  // on remet le fichier juste devant
+  const idx = TR.items.findIndex((x) => x.id === h.id);
+  if (idx >= 0 && idx < TR.i) TR.i = idx; else await chargerTri();
+  afficherTri();
+  toast("Décision annulée.");
+}
+
+function animerSortie(sens) {
+  return new Promise((ok) => {
+    const el = $("#t-media");
+    if (!el) return ok();
+    $(`.tri-tampon.${sens > 0 ? "gar" : "sup"}`)?.classList.add("visible");
+    el.style.transition = "transform .22s ease-in, opacity .22s ease-in";
+    el.style.transform = `translateX(${sens * 120}%) rotate(${sens * 12}deg)`;
+    el.style.opacity = "0";
+    setTimeout(ok, 220);
+  });
+}
+
+// glisser la photo à gauche (supprimer) ou à droite (garder)
+function glisser(vis) {
+  const el = $("#t-media");
+  if (!el || el.tagName === "VIDEO") return; // sur une vidéo, la souris sert aux commandes de lecture
+  let x0 = null, dx = 0;
+  el.onpointerdown = (ev) => { x0 = ev.clientX; dx = 0; el.setPointerCapture(ev.pointerId); el.style.transition = "none"; };
+  el.onpointermove = (ev) => {
+    if (x0 === null) return;
+    dx = ev.clientX - x0;
+    el.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
+    $(".tri-tampon.gar").style.opacity = Math.max(0, Math.min(1, dx / 120));
+    $(".tri-tampon.sup").style.opacity = Math.max(0, Math.min(1, -dx / 120));
+  };
+  el.onpointerup = async () => {
+    if (x0 === null) return;
+    x0 = null;
+    if (Math.abs(dx) > 120) {
+      el.style.transition = "transform .18s ease-in, opacity .18s";
+      el.style.transform = `translateX(${Math.sign(dx) * 120}%) rotate(${Math.sign(dx) * 12}deg)`;
+      el.style.opacity = "0";
+      setTimeout(() => decider(dx > 0 ? "garder" : "supprimer", true), 180);
+    } else {
+      el.style.transition = "transform .2s";
+      el.style.transform = "";
+      document.querySelectorAll(".tri-tampon").forEach((t) => (t.style.opacity = ""));
+    }
+  };
+}
+
+// raccourcis clavier de l'écran Trier
+document.addEventListener("keydown", (ev) => {
+  if (!location.hash.startsWith("#trier") || $("#voile-confirmer") || ev.target.matches("input, select, textarea")) return;
+  if (ev.key === "ArrowLeft") { ev.preventDefault(); decider("supprimer"); }
+  else if (ev.key === "ArrowRight") { ev.preventDefault(); decider("garder"); }
+  else if ((ev.key === "z" && (ev.ctrlKey || ev.metaKey)) || ev.key === "Backspace") { ev.preventDefault(); annulerTri(); }
+  else if (ev.key === " ") { const v = $("#t-media"); if (v?.tagName === "VIDEO") { ev.preventDefault(); v.paused ? v.play() : v.pause(); } }
+});
+
+// ------------------------------------------------------------------ Corbeille
+async function vue_corbeille() {
+  const c = await api("corbeille");
+  const quoi = [c.photos ? `${nb(c.photos)} photo${c.photos > 1 ? "s" : ""}` : "", c.videos ? `${nb(c.videos)} vidéo${c.videos > 1 ? "s" : ""}` : ""].filter(Boolean).join(" et ");
+  vue.innerHTML = `<header class="entete"><div><h1>Corbeille</h1><p>${c.items.length ? `${quoi} · ${go(c.octets)}` : "La corbeille est vide."}</p></div>
+    ${c.items.length ? `<div style="display:flex;gap:10px"><button class="btn" id="tout-recup">Tout récupérer</button><button class="btn rouge" id="vider-corb">Vider la corbeille</button></div>` : ""}</header>
+    <div class="info-bleue">${icone("info", "#1D4ED8", 18)}Les photos restent ici tant que vous ne videz pas la corbeille. Vous pouvez les récupérer à tout moment.</div>
+    ${c.items.length ? `<section class="grille-corbeille">${c.items.map((m) => `
+      <div class="carte-corb" data-id="${m.id}">
+        ${vignette(m)}
+        <span class="muted" style="font-size:11px">${e(dateLongue(m.date).split(",")[0].replace(/^\w+ /, ""))}</span>
+        <div style="display:flex;gap:4px"><button class="recup" data-recup="${m.id}">Récupérer</button>
+        <button class="suppr" data-suppr="${m.id}" aria-label="Supprimer définitivement">${icone("corbeille", "currentColor", 14)}</button></div>
+      </div>`).join("")}</section>`
+      : `<div class="vide"><b>Rien dans la corbeille</b>Les photos que vous supprimez dans « Trier » arrivent ici.</div>`}`;
+  const maj = async (msg) => { toast(msg); await rafraichirEtat(); vue_corbeille(); };
+  vue.querySelectorAll("[data-recup]").forEach((b) => (b.onclick = async () => { await api("recuperer", { ids: [+b.dataset.recup] }); maj("Récupérée : elle est de retour à sa place."); }));
+  vue.querySelectorAll("[data-suppr]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmerDefinitif({ titre: "Supprimer définitivement ce fichier ?", texte: "Il va être effacé de votre ordinateur. <strong>Après, vous ne pourrez plus jamais le récupérer.</strong>", secondes: 5 }))) return;
+    await api("supprimer_definitivement", { ids: [+b.dataset.suppr] }); maj("Supprimé définitivement.");
+  }));
+  vue.querySelectorAll(".carte-corb .vig").forEach((b) => (b.onclick = () => ouvrirFiche(+b.dataset.id)));
+  $("#tout-recup")?.addEventListener("click", async () => { const r = await api("recuperer"); maj(`${nb(r.n)} fichiers récupérés.`); });
+  $("#vider-corb")?.addEventListener("click", async () => {
+    if (!(await confirmerDefinitif({ titre: `Supprimer définitivement ${nb(c.items.length)} fichier${c.items.length > 1 ? "s" : ""} ?`,
+      texte: `${quoi} (${go(c.octets)}) vont être effacées de votre ordinateur. <strong>Après, vous ne pourrez plus jamais les récupérer.</strong>`, secondes: 10 }))) return;
+    const r = await api("supprimer_definitivement"); maj(`${nb(r.n)} fichiers supprimés définitivement, ${go(r.octets)} libérés.`);
+  });
 }
 
 // ------------------------------------------------------------------ démarrage

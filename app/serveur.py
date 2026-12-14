@@ -15,7 +15,8 @@ from urllib.parse import parse_qs, urlparse
 
 from .catalogue import Catalogue
 from .config import MOIS, UI_DIR, VERSION, ecrire_reglages, lire_reglages
-from .rassembler import Moteur, nettoyer
+from . import corbeille
+from .rassembler import Moteur
 
 JETON = secrets.token_urlsafe(16)
 
@@ -123,14 +124,16 @@ class Api:
     # ------------------------------------------------------------ résumés
     def resume(self):
         c = self.cat
-        r = c.un("""SELECT COUNT(*) n, SUM(statut='doublon') d, SUM(statut!='doublon') u,
+        r = c.un("""SELECT COUNT(*) n, SUM(statut='doublon') d, SUM(statut IN ('nouveau','garde')) u,
                     SUM(CASE WHEN statut='doublon' THEN taille ELSE 0 END) octets,
-                    SUM(statut!='doublon' AND type='photo') photos, SUM(statut!='doublon' AND type='video') videos,
+                    SUM(statut IN ('nouveau','garde') AND type='photo') photos, SUM(statut IN ('nouveau','garde') AND type='video') videos,
                     SUM(statut='nouveau') a_ranger, SUM(statut='garde') ranges,
-                    MIN(CASE WHEN statut!='doublon' THEN substr(date,1,4) END) a1, MAX(CASE WHEN statut!='doublon' THEN substr(date,1,4) END) a2 FROM medias""")
+                    MIN(CASE WHEN statut IN ('nouveau','garde') THEN substr(date,1,4) END) a1, MAX(CASE WHEN statut IN ('nouveau','garde') THEN substr(date,1,4) END) a2 FROM medias""")
         r = {k: (v or 0) for k, v in r.items()}
         r["personnes"] = c.un("SELECT COUNT(*) n FROM personnes WHERE nb>=2")["n"]
-        r["lieux"] = c.un("SELECT COUNT(DISTINCT lieu) n FROM medias WHERE lieu IS NOT NULL AND statut!='doublon'")["n"]
+        r["a_trier"] = c.un("SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde') AND verifie IS NULL")["n"]
+        r["corbeille"] = c.un("SELECT COUNT(*) n FROM medias WHERE statut='corbeille'")["n"]
+        r["lieux"] = c.un("SELECT COUNT(DISTINCT lieu) n FROM medias WHERE lieu IS NOT NULL AND statut IN ('nouveau','garde')")["n"]
         ex = c.un("""SELECT meilleur_id FROM medias WHERE statut='doublon' GROUP BY meilleur_id
                      ORDER BY COUNT(*) DESC LIMIT 1""")
         r["exemple"] = self._groupe(ex["meilleur_id"]) if ex else None
@@ -152,7 +155,7 @@ class Api:
     # ------------------------------------------------------------ recherche
     def photos(self, q="", personne=None, lieu=None, annee=None, mois=None, type=None, page=0, par_page=120):
         c = self.cat
-        ou, args, puces = ["m.statut!='doublon'"], [], []
+        ou, args, puces = ["m.statut IN ('nouveau','garde')"], [], []
         mots = []
         if q:
             pers = {sans_accents(p["nom"]): p for p in c.q("SELECT id, nom FROM personnes WHERE nom IS NOT NULL")}
@@ -248,7 +251,7 @@ class Api:
         return {"ok": True}
 
     def mois_liste(self):
-        return self.cat.q("""SELECT substr(date,1,7) mois, COUNT(*) n FROM medias WHERE statut!='doublon'
+        return self.cat.q("""SELECT substr(date,1,7) mois, COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde')
                              GROUP BY 1 ORDER BY 1 DESC""")
 
     # ------------------------------------------------------------ personnes
@@ -280,7 +283,7 @@ class Api:
     def lieux(self):
         return self.cat.q("""SELECT lieu, ville, pays, COUNT(*) n, AVG(lat) lat, AVG(lon) lon, MAX(id) id,
                              MIN(substr(date,1,7)) debut, MAX(substr(date,1,7)) fin
-                             FROM medias WHERE lieu IS NOT NULL AND statut!='doublon'
+                             FROM medias WHERE lieu IS NOT NULL AND statut IN ('nouveau','garde')
                              GROUP BY lieu ORDER BY n DESC""")
 
     # ------------------------------------------------------------ doublons
@@ -290,8 +293,8 @@ class Api:
                      ORDER BY MAX(id) DESC LIMIT 40 OFFSET ?""", (page * 40,))
         groupes = [g for g in (self._groupe(r["meilleur_id"]) for r in ids) if g]
         rafales = []
-        for r in c.q("SELECT rafale FROM medias WHERE rafale IS NOT NULL AND statut!='doublon' GROUP BY rafale HAVING COUNT(*)>1 LIMIT 30"):
-            rafales.append([self._carte(m) for m in c.q("SELECT * FROM medias WHERE rafale=? AND statut!='doublon'", (r["rafale"],))])
+        for r in c.q("SELECT rafale FROM medias WHERE rafale IS NOT NULL AND statut IN ('nouveau','garde') GROUP BY rafale HAVING COUNT(*)>1 LIMIT 30"):
+            rafales.append([self._carte(m) for m in c.q("SELECT * FROM medias WHERE rafale=? AND statut IN ('nouveau','garde')", (r["rafale"],))])
         tot = c.un("""SELECT COUNT(*) n, SUM(taille) o, SUM(chemin IS NOT NULL) mis_de_cote,
                       SUM(CASE WHEN chemin IS NOT NULL THEN taille ELSE 0 END) o_cote FROM medias WHERE statut='doublon'""")
         return {"groupes": groupes, "rafales": rafales, "total": tot["n"] or 0, "octets": tot["o"] or 0,
@@ -299,7 +302,7 @@ class Api:
 
     def garder_rafale(self, rafale, id):
         c = self.cat
-        for m in c.q("SELECT * FROM medias WHERE rafale=? AND id!=? AND statut!='doublon'", (rafale, id)):
+        for m in c.q("SELECT * FROM medias WHERE rafale=? AND id!=? AND statut IN ('nouveau','garde')", (rafale, id)):
             chemin = m["chemin"]
             if chemin and Path(chemin).exists():
                 cible = c.bibliotheque / "Doublons" / Path(chemin).name
@@ -322,6 +325,94 @@ class Api:
                 n += 1
             c.maj(m["id"], chemin=None)
         return {"ok": True, "supprimes": n}
+
+    # ------------------------------------------------------------ tri manuel
+    def a_trier(self, mois=None, type=None, revoir=False, limite=300):
+        """Les photos et vidéos à passer en revue (pas encore « gardées » à la main), les plus anciennes d'abord."""
+        ou, args = ["statut IN ('nouveau','garde')"], []
+        if not revoir:
+            ou.append("verifie IS NULL")
+        if mois:
+            ou.append("substr(date,1,7)=?")
+            args.append(mois)
+        if type:
+            ou.append("type=?")
+            args.append(type)
+        where = " AND ".join(ou)
+        total = self.cat.un(f"SELECT COUNT(*) n FROM medias WHERE {where}", args)["n"]
+        rows = self.cat.q(f"SELECT * FROM medias WHERE {where} ORDER BY date LIMIT ?", args + [limite])
+        tous = self.cat.un("SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde')")["n"]
+        faits = self.cat.un("SELECT COUNT(*) n FROM medias WHERE statut IN ('nouveau','garde') AND verifie=1")["n"]
+        return {"total": total, "tous": tous, "faits": faits,
+                "items": [{**self._carte(m), "taille": m["taille"], "largeur": m["largeur"], "hauteur": m["hauteur"],
+                           "personnes": [p["nom"] for p in self.cat.q(
+                               """SELECT DISTINCT p.nom FROM visages v JOIN personnes p ON p.id=v.personne_id
+                                  WHERE v.media_id=? AND p.nom IS NOT NULL AND p.nom != ''""", (m["id"],))]}
+                          for m in rows]}
+
+    def mois_a_trier(self):
+        return self.cat.q("""SELECT substr(date,1,7) mois, COUNT(*) n, SUM(verifie IS NULL) reste FROM medias
+                             WHERE statut IN ('nouveau','garde') GROUP BY 1 ORDER BY 1 DESC""")
+
+    def garder(self, id):
+        self.cat.maj(id, verifie=1)
+        return {"ok": True}
+
+    def supprimer(self, id):
+        ok = corbeille.mettre_a_la_corbeille(self.cat, id)
+        self._apres_changement()
+        return {"ok": ok}
+
+    def annuler(self, id):
+        """Annule la dernière décision (garder ou supprimer) prise sur ce fichier."""
+        m = self.cat.un("SELECT statut FROM medias WHERE id=?", (id,))
+        if m and m["statut"] == "corbeille":
+            corbeille.recuperer(self.cat, id)
+            self._apres_changement()
+        self.cat.maj(id, verifie=None)
+        return {"ok": True}
+
+    # ------------------------------------------------------------ corbeille
+    def corbeille(self):
+        rows = self.cat.q("SELECT * FROM medias WHERE statut='corbeille' ORDER BY corbeille_date DESC")
+        return {"items": [{**self._carte(m), "taille": m["taille"], "depuis": m["corbeille_date"],
+                           "venait": m["corbeille_de"]} for m in rows],
+                "octets": sum(m["taille"] or 0 for m in rows),
+                "photos": sum(m["type"] == "photo" for m in rows), "videos": sum(m["type"] == "video" for m in rows)}
+
+    def recuperer(self, ids=None):
+        if ids is None:
+            ids = [m["id"] for m in self.cat.q("SELECT id FROM medias WHERE statut='corbeille'")]
+        n = sum(corbeille.recuperer(self.cat, i) for i in ids)
+        self._apres_changement()
+        return {"ok": True, "n": n}
+
+    def supprimer_definitivement(self, ids=None):
+        if ids is None:
+            ids = [m["id"] for m in self.cat.q("SELECT id FROM medias WHERE statut='corbeille'")]
+        octets = sum(corbeille.supprimer_definitivement(self.cat, i) for i in ids)
+        self._apres_changement()
+        return {"ok": True, "n": len(ids), "octets": octets}
+
+    def _apres_changement(self):
+        """Met à jour les compteurs des personnes, leurs albums et la liste « Où sont mes fichiers »."""
+        self.cat.ex("""UPDATE personnes SET nb = (SELECT COUNT(DISTINCT v.media_id) FROM visages v
+                       JOIN medias m ON m.id = v.media_id WHERE v.personne_id = personnes.id
+                       AND m.statut IN ('nouveau','garde'))""")
+
+        def fond():
+            self.moteur.albums_personnes()
+            self.moteur.ecrire_index()
+        threading.Thread(target=fond, daemon=True).start()
+
+    def chemin_fichier(self, id):
+        m = self.cat.un("SELECT chemin, origine FROM medias WHERE id=?", (id,))
+        if not m:
+            return None
+        for c in (m["chemin"], m["origine"]):
+            if c and Path(c).exists():
+                return Path(c)
+        return None
 
 
 # ---------------------------------------------------------------- HTTP
@@ -367,7 +458,68 @@ def creer_serveur(api: Api):
                 return self._fichier(api.cat.miniature(int(chemin[6:])), cache=True)
             if chemin.startswith("/visage/"):
                 return self._fichier(api.cat.visage_img(int(chemin[8:])), cache=True)
+            if chemin.startswith("/image/"):
+                return self._image(api.chemin_fichier(int(chemin[7:])))
+            if chemin.startswith("/video/"):
+                return self._video(api.chemin_fichier(int(chemin[7:])))
             self._envoyer(404, b"")
+
+        def _image(self, p):
+            """La photo en grand. Les formats que la fenêtre ne sait pas afficher (HEIC, TIFF…) sont convertis."""
+            if not p:
+                return self._envoyer(404, b"")
+            if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
+                return self._fichier(p)
+            try:
+                import io
+                from PIL import Image, ImageOps
+                from . import analyse  # active la lecture HEIC
+                with Image.open(p) as img:
+                    img = ImageOps.exif_transpose(img).convert("RGB")
+                    img.thumbnail((2400, 2400))
+                    tampon = io.BytesIO()
+                    img.save(tampon, "JPEG", quality=88)
+                return self._envoyer(200, tampon.getvalue(), "image/jpeg")
+            except Exception:
+                return self._envoyer(415, b"")
+
+        def _video(self, p):
+            """Lecture de la vidéo dans la fenêtre, avec avance rapide (requêtes « Range »)."""
+            if not p:
+                return self._envoyer(404, b"")
+            taille = p.stat().st_size
+            debut, fin = 0, taille - 1
+            plage = self.headers.get("Range")
+            if plage and plage.startswith("bytes="):
+                a, _, b = plage[6:].split(",")[0].partition("-")
+                if a:
+                    debut = int(a)
+                    fin = int(b) if b else fin
+                elif b:
+                    debut = max(0, taille - int(b))
+                fin = min(fin, taille - 1)
+            self.send_response(206 if plage else 200)
+            type_ = mimetypes.guess_type(p.name)[0] or "video/mp4"
+            if p.suffix.lower() in (".mov", ".m4v", ".3gp"):
+                type_ = "video/mp4"  # même format interne : lisible aussi par la fenêtre Windows
+            self.send_header("Content-Type", type_)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(fin - debut + 1))
+            if plage:
+                self.send_header("Content-Range", f"bytes {debut}-{fin}/{taille}")
+            self.end_headers()
+            try:
+                with open(p, "rb") as f:
+                    f.seek(debut)
+                    reste = fin - debut + 1
+                    while reste > 0:
+                        bloc = f.read(min(1 << 20, reste))
+                        if not bloc:
+                            break
+                        self.wfile.write(bloc)
+                        reste -= len(bloc)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_POST(self):
             u = urlparse(self.path)

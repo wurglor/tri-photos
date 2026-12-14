@@ -177,7 +177,7 @@ class Moteur:
             return
 
         # lieux des fichiers gardés
-        a_localiser = cat.q("SELECT id, lat, lon FROM medias WHERE statut!='doublon' AND lat IS NOT NULL AND lieu IS NULL")
+        a_localiser = cat.q("SELECT id, lat, lon FROM medias WHERE statut IN ('nouveau','garde') AND lat IS NOT NULL AND lieu IS NULL")
         self.phase("Recherche des lieux (Internet)", len(a_localiser))
         for m in a_localiser:
             if stop():
@@ -198,7 +198,7 @@ class Moteur:
         """Marque les doublons exacts, les copies réduites et les rafales."""
         cat = self.cat
         self.phase("Recherche des doublons")
-        tous = cat.q("SELECT * FROM medias WHERE statut != 'doublon' OR meilleur_id IS NULL")
+        tous = cat.q("SELECT * FROM medias WHERE (statut != 'doublon' OR meilleur_id IS NULL) AND statut NOT IN ('corbeille','supprime')")
         # a) même taille -> empreinte exacte (sha1) seulement si nécessaire
         par_taille = defaultdict(list)
         for m in tous:

@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS medias (
     lat REAL, lon REAL, lieu TEXT, ville TEXT, pays TEXT,
     appareil TEXT,
     sha1 TEXT, dhash TEXT,
-    statut TEXT DEFAULT 'nouveau',-- nouveau | garde | doublon
+    statut TEXT DEFAULT 'nouveau',-- nouveau | garde | doublon | corbeille | supprime
     meilleur_id INTEGER,          -- pour un doublon : la version gardée
     raison TEXT,                  -- identique | reduite
     rafale INTEGER,               -- numéro de rafale (photos presque identiques)
@@ -49,6 +49,12 @@ class Catalogue:
         self.db = sqlite3.connect(self.dossier / "catalogue.db", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        # colonnes ajoutées après la première version (tri manuel et corbeille)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(medias)")}
+        for col, typ in (("verifie", "INTEGER"), ("corbeille_de", "TEXT"), ("corbeille_statut", "TEXT"),
+                         ("corbeille_date", "TEXT")):
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE medias ADD COLUMN {col} {typ}")
         self.db.commit()
 
     # -- accès simples -------------------------------------------------------

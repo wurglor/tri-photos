@@ -94,4 +94,4 @@ def regrouper(cat):
         cat.ex("UPDATE personnes SET centre=?, nb=? WHERE id=?", (p[1].astype(np.float32).tobytes(), p[2], p[0]))
     # nombre de photos (gardées) par personne
     cat.ex("""UPDATE personnes SET nb = (SELECT COUNT(DISTINCT v.media_id) FROM visages v
-              JOIN medias m ON m.id = v.media_id WHERE v.personne_id = personnes.id AND m.statut != 'doublon')""")
+              JOIN medias m ON m.id = v.media_id WHERE v.personne_id = personnes.id AND m.statut IN ('nouveau','garde'))""")
