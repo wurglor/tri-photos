@@ -12,7 +12,29 @@ permissions:
   contents: write
 
 jobs:
+  # Crée la nouvelle version tout de suite ; chaque fabrication y ajoute son fichier dès qu'elle est prête.
+  preparer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Créer la version
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.${{ github.run_number }}
+          name: Tri Photos 2.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body: |
+            **Téléchargement :**
+            - **Windows** : `Tri-Photos-Windows.exe`
+            - **Mac récent (puce Apple M1/M2/M3…)** : `Tri-Photos-Mac-Apple-Silicon.zip`
+            - **Mac ancien (Intel)** : `Tri-Photos-Mac-Intel.zip`
+
+            Chaque fichier apparaît dès que sa fabrication est terminée (quelques minutes).
+
+            Modification : ${{ github.event.head_commit.message }}
+
   fabriquer:
+    needs: preparer
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +46,7 @@ jobs:
           - os: macos-15-intel      # Anciens Mac (processeur Intel)
             nom: Mac-Intel
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.nom == 'Mac-Intel' }}
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -73,31 +95,8 @@ jobs:
           mkdir sortie
           ditto -c -k --keepParent "dist/Tri Photos.app" "sortie/Tri-Photos-${{ matrix.nom }}.zip"
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: ${{ matrix.nom }}
-          path: sortie/*
-
-  publier:
-    needs: fabriquer
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v6
-        with:
-          path: sortie
-          merge-multiple: true
-
-      - name: Publier la nouvelle version
+      - name: Publier ce fichier dans la version
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.${{ github.run_number }}
-          name: Tri Photos 2.${{ github.run_number }}
-          make_latest: true
-          body: |
-            **Téléchargement :**
-            - **Windows** : `Tri-Photos-Windows.exe`
-            - **Mac récent (puce Apple M1/M2/M3…)** : `Tri-Photos-Mac-Apple-Silicon.zip`
-            - **Mac ancien (Intel)** : `Tri-Photos-Mac-Intel.zip`
-
-            Modification : ${{ github.event.head_commit.message }}
           files: sortie/*
